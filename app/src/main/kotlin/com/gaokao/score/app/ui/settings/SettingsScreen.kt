@@ -205,7 +205,7 @@ public fun SettingsScreen(
                         Text("导出 zip")
                     }
                     OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("application/zip")) },
+                        onClick = { importLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("导入 zip")
@@ -213,7 +213,8 @@ public fun SettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "导出会把成绩、自定义分数线、设置打包成一个 zip；导入会覆盖当前数据，操作前会再确认一次。",
+                    "导出会把成绩、自定义分数线、设置打包成一个 zip；导入会覆盖当前数据，操作前会再确认一次。" +
+                        "部分文件管理器会把 zip 识别成其他类型，所以这里不限制文件类型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

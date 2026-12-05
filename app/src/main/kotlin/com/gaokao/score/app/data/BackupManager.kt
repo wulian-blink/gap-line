@@ -74,9 +74,8 @@ public object BackupManager {
                         "备份版本（${parsed.schemaVersion}）比当前应用（${SCHEMA_VERSION}）新，请先升级应用",
                     )
                 }
-                if (parsed.sheets.isEmpty() && parsed.lines.isEmpty()) {
-                    return@withContext ImportResult.Failure("备份里没有任何成绩或分数线数据")
-                }
+                // 空备份（成绩和分数线都为空）是合法状态：用户可能就是清空后备份的。
+                // 是否覆盖由界面的确认弹窗决定，这里只保证文件结构可信。
                 // 旧版本备份（schemaVersion < 当前）在导入时直接归一到当前版本号，
                 // 缺失字段已由序列化默认值补齐，避免把旧版本号又写回存储。
                 ImportResult.Success(parsed.copy(schemaVersion = SCHEMA_VERSION))

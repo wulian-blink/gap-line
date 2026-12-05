@@ -44,10 +44,12 @@ import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.LineDto
 import com.gaokao.score.app.data.ScoreService
+import com.gaokao.score.app.data.TargetDto
 import com.gaokao.score.app.data.toDto
 import com.gaokao.score.core.DefaultScoreLines
 import com.gaokao.score.core.Subject
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -197,7 +199,14 @@ public fun LinesScreen(
             onConfirm = { label, total ->
                 persist { list ->
                     list.map { dto ->
-                        if (dto.id == editingLine.id) dto.copy(label = label, total = total) else dto
+                        if (dto.id != editingLine.id) {
+                            dto
+                        } else if (dto.total == total) {
+                            dto.copy(label = label)
+                        } else {
+                            // 改了总分就等比缩放分科目标，避免"总分和分科目标对不上"
+                            dto.copy(label = label, total = total, targets = rescaleTargets(dto, total))
+                        }
                     }
                 }
                 editing = null
@@ -213,7 +222,13 @@ public fun LinesScreen(
             onDismiss = { creating = false },
             onConfirm = { label, total ->
                 persist { list ->
-                    list + LineDto(id = UUID.randomUUID().toString(), label = label, total = total)
+                    val template = nearestLine(list, total)
+                    list + LineDto(
+                        id = UUID.randomUUID().toString(),
+                        label = label,
+                        total = total,
+                        targets = template?.let { rescaleTargets(it, total) } ?: emptyList(),
+                    )
                 }
                 creating = false
             },
@@ -252,6 +267,26 @@ public fun LinesScreen(
                 ) { Text("恢复") }
             },
             dismissButton = { TextButton(onClick = { restoring = false }) { Text("取消") } },
+        )
+    }
+}
+
+/** 找总分最接近的一档，作为缩放模板。 */
+private fun nearestLine(lines: List<LineDto>, total: Int): LineDto? =
+    lines.minByOrNull { kotlin.math.abs(it.total - total) }
+
+/**
+ * 按新总分等比缩放各科目标分。
+ * 新建档位时从最接近的内置档继承，改总分时原地缩放，避免出现"没有分科目标、单科差距显示 —"。
+ */
+private fun rescaleTargets(base: LineDto, newTotal: Int): List<TargetDto> {
+    if (base.total <= 0 || base.targets.isEmpty()) return emptyList()
+    val ratio = newTotal.toDouble() / base.total.toDouble()
+    return base.targets.map { target ->
+        val full = Subject.values().firstOrNull { it.name == target.subject }?.fullScore ?: 150
+        target.copy(
+            raw = target.raw?.let { (it * ratio).roundToInt().coerceIn(0, full) },
+            assigned = target.assigned?.let { (it * ratio).roundToInt().coerceIn(0, full) },
         )
     }
 }
