@@ -23,3 +23,6 @@ local.properties
 
 # Node（工具脚本）
 node_modules/
+
+# 构建产物
+dist/
