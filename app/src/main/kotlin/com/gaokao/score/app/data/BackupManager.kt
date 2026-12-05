@@ -61,7 +61,7 @@ public object BackupManager {
     public suspend fun import(context: Context, uri: Uri): ImportResult =
         withContext(Dispatchers.IO) {
             try {
-                val bytes: ByteArray? = readEntry(context, uri, DATA_ENTRY)
+                val bytes: ByteArray = readEntry(context, uri, DATA_ENTRY)
                     ?: return@withContext ImportResult.Failure("压缩包里没有 data.json，可能不是本应用导出的备份")
                 val text = String(bytes, Charsets.UTF_8)
                 val parsed: AppData = try {
@@ -77,7 +77,9 @@ public object BackupManager {
                 if (parsed.sheets.isEmpty() && parsed.lines.isEmpty()) {
                     return@withContext ImportResult.Failure("备份里没有任何成绩或分数线数据")
                 }
-                ImportResult.Success(parsed)
+                // 旧版本备份（schemaVersion < 当前）在导入时直接归一到当前版本号，
+                // 缺失字段已由序列化默认值补齐，避免把旧版本号又写回存储。
+                ImportResult.Success(parsed.copy(schemaVersion = SCHEMA_VERSION))
             } catch (error: Throwable) {
                 ImportResult.Failure("读取压缩包失败：${error.message ?: "未知错误"}")
             }

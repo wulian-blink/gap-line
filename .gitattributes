@@ -1,0 +1,9 @@
+# 统一换行，gradlew 必须是 LF 且有可执行位
+* text=auto eol=lf
+*.bat text eol=crlf
+gradlew text eol=lf
+*.jar binary
+*.apk binary
+*.aab binary
+*.png binary
+*.zip binary

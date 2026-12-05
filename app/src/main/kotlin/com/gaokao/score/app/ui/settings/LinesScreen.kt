@@ -25,6 +25,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,6 +65,7 @@ public fun LinesScreen(
     val context = LocalContext.current
     val repository = remember { AppRepository.get(context) }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var editing by remember { mutableStateOf<LineDto?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -80,6 +83,7 @@ public fun LinesScreen(
                 val base = data.lines.ifEmpty { DefaultScoreLines.ALL.map { it.toDto() } }
                 data.copy(lines = transform(base))
             }
+            snackbarHostState.showSnackbar("分数线已保存")
         }
     }
 
@@ -95,6 +99,7 @@ public fun LinesScreen(
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { creating = true },
