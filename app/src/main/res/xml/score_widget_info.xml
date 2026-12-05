@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    小组件元数据。
+    - minWidth/minHeight 用 dp 表达"大致 4x2 格"，让 API 30 及以下的启动器也能正确排版；
+    - targetCellWidth/targetCellHeight 是 API 31+ 的精确格位（写在 xml 里对低版本无副作用）；
+    - updatePeriodMillis 最小 30 分钟，这里取 1800000（30 分钟），用于跨零点后刷新倒计时；
+      真正的实时刷新靠"保存记录 -> refreshAll"和"刷新"按钮，不依赖周期更新。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_description"
+    android:initialLayout="@layout/widget_score"
+    android:minHeight="110dp"
+    android:minWidth="250dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="4"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

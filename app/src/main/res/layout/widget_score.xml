@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    桌面小组件布局：只使用 RemoteViews 支持的控件（LinearLayout / TextView / ImageView / Button），
+    不使用 ConstraintLayout、不引用主题属性（?attr/...），颜色统一由 WidgetUpdater 在代码里按深浅色设置。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <!-- 第一行：标题（日期 + 总分 + 口径）与"刷新"按钮 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="模考成绩"
+            android:textColor="#FF5B6672"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/widget_refresh"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_button_bg"
+            android:minHeight="0dp"
+            android:minWidth="0dp"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:stateListAnimator="@null"
+            android:text="刷新"
+            android:textColor="#FF2F6FEB"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <!-- 第二行：趋势折线图，Bitmap 由 WidgetChartRenderer 预渲染后 setImageViewBitmap 塞进来 -->
+    <ImageView
+        android:id="@+id/widget_chart"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:contentDescription="@string/widget_label"
+        android:scaleType="fitXY" />
+
+    <!-- 第三行：与目标的差距 + 高考倒计时 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_gap"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="还没有模考记录"
+            android:textColor="#FF1F2933"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_countdown"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:maxLines="1"
+            android:text="距高考 — 天"
+            android:textColor="#FF5B6672"
+            android:textSize="10sp" />
+    </LinearLayout>
+</LinearLayout>

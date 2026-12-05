@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色模式的小组件圆角卡片背景（drawable-night 下自动生效） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FF1B1F24" />
+    <corners android:radius="16dp" />
+</shape>
