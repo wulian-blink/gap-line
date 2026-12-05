@@ -30,16 +30,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 安装 Android SDK
-        uses: android-actions/setup-android@v3
+      # GitHub 的 ubuntu runner 自带 Android SDK，但平台版本不一定齐；
+      # 直接用 sdkmanager 装需要的组件（不要用 setup-android@v3，它内部会执行
+      # `sdkmanager tools`，新版 cmdline-tools 已经移除该包，会直接失败）
+      - name: 安装 Android SDK 组件
+        run: |
+          set -e
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1)"
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME"
 
       - name: 配置 Gradle 缓存
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
-
-      - name: 接受 SDK 许可
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       # 1) 纯 Kotlin 规则引擎：目标线进阶 / 色阶阈值 / 双口径 / 统计
       - name: 单元测试（core）
