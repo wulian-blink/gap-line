@@ -160,7 +160,15 @@ public fun LinesScreen(
                             Icon(Icons.Filled.Edit, contentDescription = "编辑")
                         }
                         IconButton(
-                            onClick = { if (lines.size > 1) deleting = line },
+                            onClick = {
+                                if (lines.size > 1) {
+                                    deleting = line
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("至少需要保留 1 条分数线")
+                                    }
+                                }
+                            },
                         ) {
                             Icon(Icons.Filled.Delete, contentDescription = "删除")
                         }

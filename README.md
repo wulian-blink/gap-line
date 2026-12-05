@@ -16,6 +16,12 @@
 
 详见 [docs/requirements.md](docs/requirements.md) 与基线数据 [docs/score-lines.md](docs/score-lines.md)。
 
+## 验证
+
+```bash
+tools/typecheck/typecheck.sh   # 手机/无 SDK 环境也能跑：core 规则断言 + app 类型检查
+```
+
 ## 开发与构建
 
 本仓库在手机上编写，**构建请在电脑上进行**（Android Studio / Gradle），仓库同时提供 GitHub Actions 工作流产出 APK。

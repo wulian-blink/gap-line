@@ -1,6 +1,7 @@
 package com.gaokao.score.app.ui.settings
 
 import android.app.DatePickerDialog
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +84,9 @@ public fun SettingsScreen(
             }
         }
     }
+
+    // 分数线管理是子页：系统返回键先回到设置页，而不是直接退出 App。
+    BackHandler(enabled = showLines) { showLines = false }
 
     if (showLines) {
         LinesScreen(

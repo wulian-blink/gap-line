@@ -59,3 +59,21 @@
 
 - GitHub Actions：`./gradlew test` + `assembleDebug`，产出 APK artifact。
 - 好处：电脑没配好环境也能先拿到能装的 APK；同时给本机"盲写"的代码提供第一道编译验证。
+## ADR-7 · 本机（手机）验证方案
+
+本机没有 aarch64 的 `aapt2`，**无法完整构建 APK**。但不能因此闭眼写代码，所以做了两层验证：
+
+1. **规则引擎真跑**：用 `kotlinc` 直接编译 `:core` 并执行 `VerifyMain`（75 条断言）。
+2. **app 模块类型检查**：`classpath = android.jar + 从 AAR 抽出的 classes.jar + compose/serialization 编译器插件`，
+   `R` 用 `tools/typecheck/R.kt` 桩代替 aapt2 生成的版本。
+
+```bash
+tools/typecheck/typecheck.sh     # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typecheck
+```
+
+当前结果：**core 断言全过，app 0 error / 0 warning，产出 180 个 class**。
+
+这套检查**覆盖不到**的部分（只能由 GitHub Actions 或电脑上的真实构建发现）：
+- 资源引用是否正确（`@drawable/@string` 是否存在、XML 是否合法）—— aapt2 的活
+- `AndroidManifest.xml` 合并与校验
+- d8/dex、打包、签名

@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -66,7 +66,7 @@ public fun AppRoot() {
                             Icon(
                                 imageVector = when (item) {
                                     Tab.Home -> Icons.Filled.Flag
-                                    Tab.Trend -> Icons.Filled.ShowChart
+                                    Tab.Trend -> Icons.AutoMirrored.Filled.ShowChart
                                     Tab.Entry -> Icons.Filled.Edit
                                     Tab.Settings -> Icons.Filled.Settings
                                 },
