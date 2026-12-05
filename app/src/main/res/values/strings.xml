@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">高考记分</string>
+    <string name="widget_label">高考目标进度</string>
+    <string name="widget_description">显示最近模考趋势、还差多少分，以及下一个目标档位。</string>
+</resources>

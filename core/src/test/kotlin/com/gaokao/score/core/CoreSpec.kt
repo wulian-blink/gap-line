@@ -1,0 +1,213 @@
+package com.gaokao.score.core
+
+import java.time.LocalDate
+
+/**
+ * 与框架无关的核心规则校验。JUnit 包装见 JUnitCoreSpec，离线校验见 VerifyMain。
+ * 全部用纯 Kotlin 写，便于在没有 Gradle / Android SDK 的机器上直接跑。
+ */
+public object CoreSpec {
+
+    private val failures = mutableListOf<String>()
+
+    private fun expect(name: String, condition: Boolean, detail: () -> String = { "" }): Unit {
+        if (!condition) failures += "$name ${detail()}"
+    }
+
+    private fun expectEq(name: String, expected: Any?, actual: Any?): Unit =
+        expect(name, expected == actual) { "expected=<$expected> actual=<$actual>" }
+
+    public fun runAll(): List<String> {
+        failures.clear()
+        totals()
+        levels()
+        targetSelection()
+        defaultLines()
+        assessment()
+        rawBasis()
+        stats()
+        invariants()
+        return failures.toList()
+    }
+
+    // ---------- 1. 总分合成 ----------
+    private fun totals() {
+        val sheet = DefaultScoreLines.sampleSheet()
+        expectEq("总分(赋分口径)", 501, sheet.total(ScoreBasis.ASSIGNED))
+        expectEq("总分(原始分口径)", 467, sheet.total(ScoreBasis.RAW))
+        expectEq("化学赋分虚高", 16, sheet.assignedInflation(Subject.CHEMISTRY))
+        expectEq("数学无赋分虚高", null, sheet.assignedInflation(Subject.MATH))
+    }
+
+    // ---------- 2. 色阶阈值 ----------
+    private fun levels() {
+        // 150 分科目：<=4 浅，5..12 中，>=13 深
+        expectEq("数学差4分=浅", Level.LIGHT, ScoreEngine.levelOf(4, 150))
+        expectEq("数学差5分=中", Level.MEDIUM, ScoreEngine.levelOf(5, 150))
+        expectEq("数学差12分=中", Level.MEDIUM, ScoreEngine.levelOf(12, 150))
+        expectEq("数学差13分=深", Level.DEEP, ScoreEngine.levelOf(13, 150))
+        expectEq("数学超13分=深", Level.DEEP, ScoreEngine.levelOf(-13, 150))
+        // 100 分科目：<=3 浅，4..8 中，>=9 深
+        expectEq("物化地差3分=浅", Level.LIGHT, ScoreEngine.levelOf(3, 100))
+        expectEq("物化地差4分=中", Level.MEDIUM, ScoreEngine.levelOf(4, 100))
+        expectEq("物化地差8分=中", Level.MEDIUM, ScoreEngine.levelOf(8, 100))
+        expectEq("物化地差9分=深", Level.DEEP, ScoreEngine.levelOf(9, 100))
+        // 持平
+        expectEq("差0分=持平", Level.NONE, ScoreEngine.levelOf(0, 150))
+        // 方向
+        expectEq("方向-差距", Direction.GAP, ScoreEngine.directionOf(5))
+        expectEq("方向-超出", Direction.EXCEED, ScoreEngine.directionOf(-5))
+        expectEq("方向-持平", Direction.EVEN, ScoreEngine.directionOf(0))
+    }
+
+    // ---------- 3. 目标线自动进阶 ----------
+    private fun targetSelection() {
+        val lines = DefaultScoreLines.ALL
+        fun pick(total: Int): String? = ScoreEngine.pickTargetLine(lines, total)?.label
+        expectEq("430→440档", "本科最低投档边缘", pick(430))
+        expectEq("440→460档(超过即进阶)", "专科头部", pick(440))
+        expectEq("441→460档", "专科头部", pick(441))
+        expectEq("619→620档", "强势 211 线", pick(619))
+        expectEq("621→640档", "985 中坚线", pick(621))
+        expectEq("719→720档", "状元级", pick(719))
+        expectEq("720→封顶", null, pick(720))
+        expectEq("735→封顶", null, pick(735))
+        // 已跨过的最高档
+        expectEq("441已跨440", 440, ScoreEngine.highestAchievedLine(lines, 441)?.total)
+        expectEq("721已跨720", 720, ScoreEngine.highestAchievedLine(lines, 721)?.total)
+    }
+
+    // ---------- 4. 内置数据自洽 ----------
+    private fun defaultLines() {
+        val lines = DefaultScoreLines.ALL
+        expectEq("默认档数", 15, lines.size)
+        expectEq("id 唯一", lines.size, lines.map { it.id }.toSet().size)
+        expectEq("总分降序", lines.sortedByDescending { it.total }, lines)
+        lines.forEach { line ->
+            val sum = Subject.ORDER.sumOf { line.targetOf(it, ScoreBasis.ASSIGNED) ?: 0 }
+            expectEq("${line.total}档六科目标之和", line.total, sum)
+            val rawSum = Subject.ORDER.sumOf { line.targetOf(it, ScoreBasis.RAW) ?: 0 }
+            // 旧口径：语数英物有原始分目标，化/地没有 -> 只校验前四科
+            val four = listOf(Subject.CHINESE, Subject.MATH, Subject.ENGLISH, Subject.PHYSICS)
+                .sumOf { line.targetOf(it, ScoreBasis.RAW) ?: 0 }
+            expect("${line.total}档原始分目标仅覆盖原始分科目", rawSum == four) {
+                "rawSum=$rawSum four=$four"
+            }
+            expect("${line.total}档化地赋分目标存在", line.targetOf(Subject.CHEMISTRY, ScoreBasis.ASSIGNED) != null)
+        }
+    }
+
+    // ---------- 5. 整体评估 ----------
+    private fun assessment() {
+        val sheet = DefaultScoreLines.sampleSheet() // 赋分总 501
+        val a = ScoreEngine.assess(sheet, DefaultScoreLines.ALL, ScoreBasis.ASSIGNED)
+        expectEq("评估总分", 501, a.actualTotal)
+        expectEq("目标线", 520, a.targetLine?.total)
+        expectEq("总分差", 19, a.totalDelta)
+        expectEq("总分方向", Direction.GAP, a.totalDirection)
+        expectEq("未封顶", false, a.isCapped)
+        expectEq("分科数", 6, a.subjects.size)
+
+        val bySubject = a.subjects.associateBy { it.subject }
+        // 目标线 520：98/96/96/73/79/78
+        expectEq("语文差", 2, bySubject[Subject.CHINESE]?.delta)
+        expectEq("语文浅红", Level.LIGHT, bySubject[Subject.CHINESE]?.level)
+        expectEq("数学差", 8, bySubject[Subject.MATH]?.delta)
+        expectEq("数学中红", Level.MEDIUM, bySubject[Subject.MATH]?.level)
+        expectEq("英语浅红", Level.LIGHT, bySubject[Subject.ENGLISH]?.level)
+        expectEq("物理差", 2, bySubject[Subject.PHYSICS]?.delta)
+        expectEq("化学差", 1, bySubject[Subject.CHEMISTRY]?.delta)
+        expectEq("地理差", 2, bySubject[Subject.GEOGRAPHY]?.delta)
+        expectEq("无深红科目", 0, a.weakSubjects.size)
+
+        // 封顶场景
+        val top = ScoreSheet.of(
+            id = "top",
+            date = LocalDate.of(2027, 3, 1),
+            raws = mapOf(
+                Subject.CHINESE to 138, Subject.MATH to 150, Subject.ENGLISH to 148,
+                Subject.PHYSICS to 100, Subject.CHEMISTRY to 95, Subject.GEOGRAPHY to 96,
+            ),
+            assigned = mapOf(Subject.CHEMISTRY to 98, Subject.GEOGRAPHY to 97),
+        )
+        val capped = ScoreEngine.assess(top, DefaultScoreLines.ALL, ScoreBasis.ASSIGNED)
+        expectEq("封顶总分", 731, capped.actualTotal)
+        expectEq("封顶标志", true, capped.isCapped)
+        expectEq("封顶无总分差", null, capped.totalDelta)
+        expectEq("封顶已跨720", 720, capped.achievedLine?.total)
+    }
+
+    // ---------- 6. 原始分口径 ----------
+    private fun rawBasis() {
+        val sheet = DefaultScoreLines.sampleSheet()
+        val a = ScoreEngine.assess(sheet, DefaultScoreLines.ALL, ScoreBasis.RAW)
+        expectEq("原始分总分", 467, a.actualTotal)
+        expectEq("原始分目标线", 480, a.targetLine?.total)
+        val bySubject = a.subjects.associateBy { it.subject }
+        expectEq("原始分口径语文有目标", true, bySubject[Subject.CHINESE]?.hasTarget)
+        expectEq("原始分口径化学无目标", false, bySubject[Subject.CHEMISTRY]?.hasTarget)
+        expectEq("原始分口径地理无目标", null, bySubject[Subject.GEOGRAPHY]?.delta)
+    }
+
+    // ---------- 7. 趋势与督促 ----------
+    private fun stats() {
+        val today = LocalDate.of(2027, 3, 10)
+        val sheets = listOf(
+            ScoreSheet.of("a", today.minusDays(2), mapOf(Subject.CHINESE to 90, Subject.MATH to 80,
+                Subject.ENGLISH to 85, Subject.PHYSICS to 60, Subject.CHEMISTRY to 55, Subject.GEOGRAPHY to 50),
+                mapOf(Subject.CHEMISTRY to 70, Subject.GEOGRAPHY to 68)),
+            ScoreSheet.of("b", today.minusDays(1), mapOf(Subject.CHINESE to 95, Subject.MATH to 88,
+                Subject.ENGLISH to 90, Subject.PHYSICS to 65, Subject.CHEMISTRY to 60, Subject.GEOGRAPHY to 55),
+                mapOf(Subject.CHEMISTRY to 75, Subject.GEOGRAPHY to 72)),
+            ScoreSheet.of("c", today, mapOf(Subject.CHINESE to 98, Subject.MATH to 92,
+                Subject.ENGLISH to 94, Subject.PHYSICS to 68, Subject.CHEMISTRY to 62, Subject.GEOGRAPHY to 58),
+                mapOf(Subject.CHEMISTRY to 78, Subject.GEOGRAPHY to 76)),
+        )
+        expectEq("连续记录天数", 3, Stats.streakDays(sheets, today))
+        expectEq("断档后连续天数", 1, Stats.streakDays(listOf(sheets[0], sheets[2]), today))
+        expectEq("无记录连续天数", 0, Stats.streakDays(emptyList(), today))
+        expectEq("倒计时天数", 89L, Stats.daysUntil(LocalDate.of(2027, 3, 10), LocalDate.of(2027, 6, 7)))
+        val trend = Stats.trend(sheets, DefaultScoreLines.ALL)
+        expectEq("趋势点数", 3, trend.size)
+        // c: 98+92+94+68=352, +78+76=506；b: 95+88+90+65=338, +75+72=485
+        expectEq("趋势末点", 506, trend.last().total)
+        expectEq("最近提升", 21, Stats.recentImprovement(sheets))
+    }
+
+    // ---------- 8. 不变量与防护 ----------
+    private fun invariants() {
+        val sheet = DefaultScoreLines.sampleSheet()
+        expectEq("六科齐全", 6, sheet.scores.size)
+        expectEq("物理无赋分", null, sheet.scoreOf(Subject.PHYSICS)?.assigned)
+        expectEq("总分上限常量", 750, Subject.TOTAL_FULL_SCORE)
+
+        var threw = false
+        try {
+            SubjectScore(Subject.CHINESE, 151)
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("超满分被拒绝", true, threw)
+
+        threw = false
+        try {
+            SubjectScore(Subject.MATH, 100, 90)
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("非再选科目禁止赋分", true, threw)
+
+        threw = false
+        try {
+            ScoreLine("x", "  ", 600)
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("空名称被拒绝", true, threw)
+
+        // 自定义分数线：用户新建一条 610
+        val custom = DefaultScoreLines.ALL + ScoreLine("custom-610", "我的目标", 610)
+        expectEq("自定义线参与进阶", 610, ScoreEngine.pickTargetLine(custom, 601)?.total)
+        expectEq("自定义线覆盖默认档", 620, ScoreEngine.pickTargetLine(custom, 611)?.total)
+    }
+}
