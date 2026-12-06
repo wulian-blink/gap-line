@@ -34,25 +34,40 @@ internal data class FieldKey(val subject: Subject, val kind: FieldKind)
  * 这样转一个滚轮的重组范围就锁在一张卡上——这是上一版录入页用 SnapshotStateMap 换来的教训。
  */
 internal class EntryDraftState private constructor(
-    id: String,
-    dateIso: String,
+    initialId: String,
+    initialDateIso: String,
     val values: SnapshotStateMap<FieldKey, Int?>,
-    linked: Boolean,
+    initialLinked: Boolean,
     val active: SnapshotStateMap<Subject, FieldKind>,
 ) {
-    /** 记录 id：决定自动保存是"新建一条"还是"就地改名下那条"。 */
-    var id: String = id
+    /**
+     * 下面这几个字段必须是**快照状态**（mutableStateOf / mutableIntStateOf），不能写成普通 var。
+     *
+     * 它们不是"只在内部用的数据"：id 被 Saver 读、dateIso 被录入页左上角的日期按钮直读、
+     * linked 被卡片头部的联动芯片读、revision 被 AppRoot 的 snapshotFlow 旁听。
+     * 写成普通 var 时写入不会产生快照变更，表现是：
+     * - 选完日期，左上角「考试日期」纹丝不动（就是这次报的 bug）；
+     * - 联动开关点了没反应，两个滚轮一直灰着；
+     * - snapshotFlow { draft.revision } 只发射一次初值，自动保存彻底不跑。
+     * 回归断言见 EntryStateSpec.observability()。
+     */
+    var id: String by mutableStateOf(initialId)
         private set
 
-    var dateIso: String = dateIso
+    var dateIso: String by mutableStateOf(initialDateIso)
         private set
 
-    /** 联动开关：关掉之后两张轮子互不影响（灰态也随之消失）。 */
-    var linked: Boolean = linked
-        private set
+    /**
+     * 联动开关：关掉之后两张轮子互不影响（灰态也随之消失）。
+     * 这里写成「状态 + 只读属性」而不是 `var linked by mutableStateOf(...)`：
+     * 委托属性的私有 setter 会生成 setLinked(Z)，和下面的 setLinked(Boolean) 撞 JVM 签名。
+     */
+    val linked: Boolean get() = linkedState.value
+
+    private val linkedState = mutableStateOf(initialLinked)
 
     /** 任何变化都 +1，自动保存按它做 600ms 防抖。 */
-    var revision: Int = 0
+    var revision: Int by mutableIntStateOf(0)
         private set
 
     /** 是否已经用持久化数据做过初值播种（从 Bundle 恢复时不能再播种一次，否则覆盖用户输入）。 */
@@ -119,7 +134,7 @@ internal class EntryDraftState private constructor(
     /** 联动开关。打开的一瞬间以当前主动轮为准把另一边对齐，避免"开了但两个数对不上"。 */
     fun setLinked(value: Boolean) {
         if (linked == value) return
-        linked = value
+        linkedState.value = value
         if (value) {
             Subject.ORDER.filter { it.hasAssigned }.forEach { subject ->
                 val from = activeKind(subject)
@@ -182,10 +197,10 @@ internal class EntryDraftState private constructor(
                 active[subject] = FieldKind.RAW
             }
             return EntryDraftState(
-                id = UUID.randomUUID().toString(),
-                dateIso = today.toString(),
+                initialId = UUID.randomUUID().toString(),
+                initialDateIso = today.toString(),
                 values = values,
-                linked = true,
+                initialLinked = true,
                 active = active,
             )
         }
@@ -225,10 +240,10 @@ internal class EntryDraftState private constructor(
                     active[subject] = FieldKind.entries.firstOrNull { it.name == name } ?: FieldKind.RAW
                 }
                 EntryDraftState(
-                    id = saved[0],
-                    dateIso = saved[1],
+                    initialId = saved[0],
+                    initialDateIso = saved[1],
                     values = values,
-                    linked = saved[2] == "1",
+                    initialLinked = saved[2] == "1",
                     active = active,
                 ).also { it.seeded = saved[3] == "1" }
             },
