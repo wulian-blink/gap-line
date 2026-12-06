@@ -1,5 +1,9 @@
 package com.gaokao.score.app.ui.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,14 +23,18 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gaokao.score.app.data.ScoreService
+import com.gaokao.score.app.ui.Motion
 import com.gaokao.score.app.ui.components.SubjectGapRow
 import com.gaokao.score.app.ui.components.gapColor
+import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.core.Direction
 import com.gaokao.score.core.Level
 
@@ -97,22 +105,34 @@ public fun HomeScreen(
                 Spacer(Modifier.height(8.dp))
 
                 val delta = assessment.totalDelta
+                val headlineColorTarget = if (assessment.isCapped) {
+                    gapColor(Direction.EXCEED, Level.MEDIUM, dark)
+                } else {
+                    gapColor(assessment.totalDirection, assessment.totalLevel, dark)
+                }
+                // 颜色跟着分数变化缓过去，比"红一下绿一下"的硬切更容易读。
+                val headlineColor by animateColorAsState(
+                    targetValue = headlineColorTarget,
+                    animationSpec = tween(motionDuration(Motion.Normal)),
+                    label = "headlineColor",
+                )
+                // 总分差用整数补间：从 19 变成 25 时数字是滚上去的，
+                // 只重组这一个 Text，不牵动整页。
+                val animatedDelta by animateIntAsState(
+                    targetValue = delta ?: 0,
+                    animationSpec = tween(motionDuration(Motion.Slow), easing = Motion.Decelerate),
+                    label = "delta",
+                )
                 val headline = when {
                     assessment.isCapped -> "已达最高档 🎉"
                     delta == null -> "—"
-                    delta > 0 -> "还差 $delta 分"
-                    delta < 0 -> "超出 ${-delta} 分"
-                    else -> "正好压线"
+                    else -> deltaText(animatedDelta)
                 }
                 Text(
                     text = headline,
                     fontSize = 34.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (assessment.isCapped) {
-                        gapColor(Direction.EXCEED, Level.MEDIUM, dark)
-                    } else {
-                        gapColor(assessment.totalDirection, assessment.totalLevel, dark)
-                    },
+                    color = headlineColor,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -121,11 +141,18 @@ public fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
-                val progress = if (target != null && target.total > 0) {
-                    (assessment.actualTotal.toFloat() / target.total.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    1f
+                val progressTarget = remember(assessment.actualTotal, target?.total) {
+                    if (target != null && target.total > 0) {
+                        (assessment.actualTotal.toFloat() / target.total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
                 }
+                val progress by animateFloatAsState(
+                    targetValue = progressTarget,
+                    animationSpec = tween(motionDuration(Motion.Slow), easing = Motion.Decelerate),
+                    label = "progress",
+                )
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -182,6 +209,13 @@ public fun HomeScreen(
             )
         }
     }
+}
+
+/** 总分差文案：动画途中也可能正好路过 0，所以三档都要覆盖。 */
+private fun deltaText(delta: Int): String = when {
+    delta > 0 -> "还差 $delta 分"
+    delta < 0 -> "超出 ${-delta} 分"
+    else -> "正好压线"
 }
 
 /** 一句鼓励/提醒的话。 */

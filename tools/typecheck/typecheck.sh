@@ -84,6 +84,8 @@ AARS=(
   "androidx/compose/ui/ui-util-android/1.7.2/ui-util-android-1.7.2.aar"
   "androidx/compose/foundation/foundation-android/1.7.2/foundation-android-1.7.2.aar"
   "androidx/compose/foundation/foundation-layout-android/1.7.2/foundation-layout-android-1.7.2.aar"
+  "androidx/compose/animation/animation-android/1.7.2/animation-android-1.7.2.aar"
+  "androidx/compose/animation/animation-core-android/1.7.2/animation-core-android-1.7.2.aar"
   "androidx/compose/material3/material3-android/1.3.0/material3-android-1.3.0.aar"
   "androidx/compose/material/material-icons-extended-android/1.7.2/material-icons-extended-android-1.7.2.aar"
   "androidx/compose/material/material-icons-core-android/1.7.2/material-icons-core-android-1.7.2.aar"

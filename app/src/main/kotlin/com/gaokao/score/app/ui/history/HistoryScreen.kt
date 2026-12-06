@@ -1,5 +1,7 @@
 package com.gaokao.score.app.ui.history
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,12 +16,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -29,11 +31,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.ScoreService
+import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.core.Stats
 import kotlinx.coroutines.launch
 
@@ -47,6 +52,9 @@ public fun HistoryScreen(
     val repository = remember { AppRepository.get(context) }
     val scope = rememberCoroutineScope()
     val trend = snapshot.trend
+
+    // 排序只在数据变化时做一次：原来写在 items() 参数里，每次重组都会重排一遍。
+    val sheets = remember(snapshot.sheets) { snapshot.sheets.sortedByDescending { it.date } }
 
     LazyColumn(
         modifier = modifier.padding(16.dp),
@@ -94,8 +102,14 @@ public fun HistoryScreen(
         item {
             Text("历史记录（${snapshot.sheets.size} 次）", style = MaterialTheme.typography.titleMedium)
         }
-        items(snapshot.sheets.sortedByDescending { it.date }) { sheet ->
-            Card(modifier = Modifier.fillMaxWidth()) {
+        // key 用记录 id：删除一条时只有那一条消失，其余条目不会重新绑定；
+        // animateItem() 让删除/新增有淡入淡出和让位位移。
+        items(sheets, key = { it.id }) { sheet ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateItem(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -145,11 +159,28 @@ private fun TrendChart(points: List<Stats.TrendPoint>, modifier: Modifier = Modi
     val targetColor = MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
     val gridColor = MaterialTheme.colorScheme.outlineVariant
 
-    val totals = points.map { it.total }
-    val lastTarget = points.last().let { p -> p.gapToTarget?.let { p.total + it } }
-    val values = totals + listOfNotNull(lastTarget)
-    val maxValue = values.max().coerceAtLeast(1)
-    val minValue = values.min().coerceAtMost(maxValue - 1)
+    val totals = remember(points) { points.map { it.total } }
+    val lastTarget = remember(points) {
+        points.last().let { p -> p.gapToTarget?.let { p.total + it } }
+    }
+    val maxValue = remember(totals, lastTarget) {
+        (totals + listOfNotNull(lastTarget)).max().coerceAtLeast(1)
+    }
+    val minValue = remember(totals, lastTarget, maxValue) {
+        (totals + listOfNotNull(lastTarget)).min().coerceAtMost(maxValue - 1)
+    }
+
+    // 折线从左到右"长"出来：数据变了就重放一次，比整张图瞬间闪更容易看出"更新了"。
+    val duration = motionDuration(Motion.Slow)
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(points, duration) {
+        if (duration <= 0) {
+            reveal.snapTo(1f)
+        } else {
+            reveal.snapTo(0f)
+            reveal.animateTo(1f, tween(duration, easing = Motion.Decelerate))
+        }
+    }
 
     Canvas(modifier = modifier) {
         val padX = 12.dp.toPx()
@@ -162,46 +193,48 @@ private fun TrendChart(points: List<Stats.TrendPoint>, modifier: Modifier = Modi
         fun xOf(index: Int): Float =
             if (points.size <= 1) padX + width / 2 else padX + width * index / (points.size - 1)
 
-        // 三条水平参考线
-        for (i in 0..2) {
-            val y = padY + height * i / 2f
-            drawLine(
-                color = gridColor,
-                start = Offset(padX, y),
-                end = Offset(padX + width, y),
-                strokeWidth = 1f,
-            )
-        }
+        clipRect(right = size.width * reveal.value) {
+            // 三条水平参考线
+            for (i in 0..2) {
+                val y = padY + height * i / 2f
+                drawLine(
+                    color = gridColor,
+                    start = Offset(padX, y),
+                    end = Offset(padX + width, y),
+                    strokeWidth = 1f,
+                )
+            }
 
-        // 目标线（虚线）
-        if (lastTarget != null) {
-            drawLine(
-                color = targetColor,
-                start = Offset(padX, yOf(lastTarget)),
-                end = Offset(padX + width, yOf(lastTarget)),
-                strokeWidth = 2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
-            )
-        }
+            // 目标线（虚线）
+            if (lastTarget != null) {
+                drawLine(
+                    color = targetColor,
+                    start = Offset(padX, yOf(lastTarget)),
+                    end = Offset(padX + width, yOf(lastTarget)),
+                    strokeWidth = 2f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
+                )
+            }
 
-        // 总分折线
-        val path = Path()
-        points.forEachIndexed { index, point ->
-            val x = xOf(index)
-            val y = yOf(point.total)
-            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 3f, cap = StrokeCap.Round),
-        )
-        points.forEachIndexed { index, point ->
-            drawCircle(
-                color = dotColor,
-                radius = 4f,
-                center = Offset(xOf(index), yOf(point.total)),
+            // 总分折线
+            val path = Path()
+            points.forEachIndexed { index, point ->
+                val x = xOf(index)
+                val y = yOf(point.total)
+                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = lineColor,
+                style = Stroke(width = 3f, cap = StrokeCap.Round),
             )
+            points.forEachIndexed { index, point ->
+                drawCircle(
+                    color = dotColor,
+                    radius = 4f,
+                    center = Offset(xOf(index), yOf(point.total)),
+                )
+            }
         }
     }
 }

@@ -125,8 +125,10 @@ public fun LinesScreen(
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
-            items(lines.sortedByDescending { it.total }) { line ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+            // key = 档位 id：删除/新建/恢复默认时，Compose 能认出"哪一条没了、哪一条是新的"，
+            // 配合 Modifier.animateItem() 才会是淡出 + 其余条目滑上来，而不是整列闪一下。
+            items(lines.sortedByDescending { it.total }, key = { it.id }) { line ->
+                Card(modifier = Modifier.fillMaxWidth().animateItem()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

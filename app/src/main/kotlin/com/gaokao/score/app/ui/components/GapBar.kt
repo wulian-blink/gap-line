@@ -1,5 +1,7 @@
 package com.gaokao.score.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,11 +14,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.core.SubjectComparison
 
 /** 单科一行：科目名 + 实际/目标 + 差距（按色阶着色）。 */
@@ -26,11 +31,17 @@ public fun SubjectGapRow(
     dark: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val color = if (item.hasTarget) {
+    val targetColor = if (item.hasTarget) {
         gapColor(item.direction, item.level, dark)
     } else {
         MaterialTheme.colorScheme.outline
     }
+    // 颜色缓过去而不是硬切：分数涨一点，色块从深红褪到浅红，用户能看出"在变好"。
+    val color by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(motionDuration(Motion.Fast)),
+        label = "gapColor",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
