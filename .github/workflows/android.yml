@@ -59,21 +59,40 @@ jobs:
       - name: 打包 debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      # 3) release 包：debuggable=false 才不会被系统当成可调试包（也就不会跳过 AOT），
+      #    并且依赖解析到 Compose 的 release 变体（去掉大量运行时断言）。
+      #    签名来自仓库里的 keystore/，不需要任何 secrets。
+      - name: 打包 release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
+
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: gaokao-score-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: gaokao-score-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      # 打 tag（如 v0.1.0）时自动建 Release 并挂上 APK，
-      # 得到可直接下载的公开链接：/releases/download/<tag>/app-debug.apk
+      # tag 触发时把两个包改成固定文件名，直链才是可读的：
+      # /releases/download/<tag>/gaokao-score-release.apk
+      - name: 准备 Release 附件
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -e
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/*.apk release-assets/gaokao-score-debug.apk
+          cp app/build/outputs/apk/release/*.apk release-assets/gaokao-score-release.apk
+          ls -l release-assets
+
+      # 打 tag（如 v0.2.0）时自动建 Release 并同时挂 debug 与 release，
+      # 得到可直接下载的公开链接：/releases/download/<tag>/gaokao-score-release.apk
       - name: 发布 Release（仅 tag 触发）
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/debug/*.apk
+          files: release-assets/*.apk
           generate_release_notes: true
 
       - name: 上传测试报告

@@ -1,9 +1,24 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.compiler)
 }
+
+// ---- 稳定签名 ----
+// 仓库根的 keystore.properties 提供签名信息（个人自用 App，密码公开提交，见该文件注释）。
+// 这里不用 apply { load(...) } 的一行写法：一旦文件不存在，那种写法会在
+// 配置阶段直接抛 FileNotFoundException，本地类型检查和单测都会连带失败。
+// 显式判断 + 显式 use，缺少文件时只是「没有签名配置」，构建继续。
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties()
+if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.inputStream().use { input -> keystoreProperties.load(input) }
+}
+val hasKeystore: Boolean =
+    keystorePropertiesFile.isFile && !keystoreProperties.getProperty("storeFile").isNullOrBlank()
 
 android {
     namespace = "com.gaokao.score.app"
@@ -13,14 +28,38 @@ android {
         applicationId = "com.gaokao.score.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    signingConfigs {
+        // debug 和 release 用同一个签名。
+        // 原因：CI runner 上的 debug keystore 是每次构建现生成的，签名每次都不同，
+        // 于是「新的 debug 包覆盖装到旧 debug 包上」必然 INSTALL_FAILED_UPDATE_INCOMPATIBLE。
+        // 个人自用也不该有 debug/release 两个不同签名的包互相打架。
+        if (hasKeystore) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

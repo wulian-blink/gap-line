@@ -3,6 +3,7 @@
 *.bat text eol=crlf
 gradlew text eol=lf
 *.jar binary
+*.jks binary
 *.apk binary
 *.aab binary
 *.png binary
