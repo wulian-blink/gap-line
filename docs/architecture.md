@@ -159,6 +159,12 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   37 的运行时行为变化还没经过验证，不为"数字好看"付代价。
 - **Kotlin 版本是三处联动**：编译器 / `kotlin-compose-compiler-plugin` /
   `kotlin-serialization-compiler-plugin` 必须是同一个版本，否则 compose 编译插件对不上。
+- **AGP 9 起 Kotlin 是内置的（built-in Kotlin）**：`:app` 里**不能再应用**
+  `org.jetbrains.kotlin.android`（AGP 9.0 会直接报 "no longer required" 并失败）。
+  KGP 版本改由已声明的 Kotlin 编译器插件（compose / serialization，都写同一个 `kotlin` 版本）
+  带进来；AGP 9.0~9.5 的默认/最低 KGP 是 2.2.10，声明更高版本即生效。
+  另外 `jvmTarget` 默认等于 `android.compileOptions.targetCompatibility`，不必再手写；
+  `:core` 是纯 JVM 模块，继续用 `org.jetbrains.kotlin.jvm`，不受影响。
 - **targetSdk 35+ 强制边到边**：`MainActivity` 显式 `enableEdgeToEdge()`，内容留白交给
   `Scaffold` 的 `contentWindowInsets`，底部 `NavigationBar` 自己吃 `navigationBars`；
   不再写 `window.statusBarColor` / `navigationBarColor`（API 35 起废弃且不生效），
