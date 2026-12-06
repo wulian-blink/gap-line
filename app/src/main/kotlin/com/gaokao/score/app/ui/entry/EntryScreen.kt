@@ -88,15 +88,21 @@ private val PageGap = 12.dp
 /**
  * 成绩录入：一科一张卡，左右滑；卡内滚轮上下滑选数字。
  *
- * 这个页面没有"保存"按钮：值一变就由 AppRoot 防抖落库（[EntryDraftState.revision]）。
- * 没填完时用户想切走，AppRoot 会先把他送回来（[focusMissingToken] 就是那个"回来"的信号）。
+ * 这个页面没有"保存"按钮：值一变就由 AppRoot 防抖落库（[EntryDraftState.revision]），
+ * 半条（没填满）也会存，所以切页签/换日期都不会丢分数。
+ *
+ * 两件事必须交给 AppRoot 做，因为这个页面不碰仓库：
+ * - 换日期：要先拿旧 id 把当前稿落库，再换新记录（[onDateChange]）；
+ * - 联动开关：要写进设置里（用户偏好，[onLinkedChange]）。
  */
 @Composable
 internal fun EntryScreen(
     snapshot: ScoreService.Snapshot,
     draft: EntryDraftState,
-    focusMissingToken: Int,
+    revealToken: Int,
     onNewRecord: () -> Unit,
+    onDateChange: (String) -> Unit,
+    onLinkedChange: (Subject, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -107,10 +113,9 @@ internal fun EntryScreen(
     var shakeToken by remember { mutableIntStateOf(0) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
 
-    // 用户点了别的页签但还有科目没填：AppRoot 把 tab 拉回录入页并把 token +1，
-    // 这里滚到第一张缺的卡、抖一下。
-    LaunchedEffect(focusMissingToken) {
-        if (focusMissingToken <= 0) return@LaunchedEffect
+    // 从历史打开一条"待补全"的记录：AppRoot 把 token +1，这里滚到第一张缺的卡、抖一下。
+    LaunchedEffect(revealToken) {
+        if (revealToken <= 0) return@LaunchedEffect
         val target = draft.firstMissingIndex()
         if (target < 0) return@LaunchedEffect
         pagerState.animateScrollToPage(target)
@@ -137,9 +142,15 @@ internal fun EntryScreen(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
-                if (draft.isComplete()) {
+                // 半条也会自动落库，所以这里分两档：填满=已自动记录，没填满=已自动保存（未完成）
+                val status = when {
+                    draft.isComplete() -> "已自动记录"
+                    draft.hasAnyValue() -> "已自动保存（未完成）"
+                    else -> null
+                }
+                if (status != null) {
                     Text(
-                        text = "已自动记录",
+                        text = status,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -171,7 +182,8 @@ internal fun EntryScreen(
                         DatePickerDialog(
                             context,
                             { _, year, month, day ->
-                                draft.setDate(LocalDate.of(year, month + 1, day).toString())
+                                // 不直接改 dateIso：先让 AppRoot 把当前稿存到旧日期，再换新记录
+                                onDateChange(LocalDate.of(year, month + 1, day).toString())
                             },
                             date.year,
                             date.monthValue - 1,
@@ -222,6 +234,7 @@ internal fun EntryScreen(
                     shakeSubject = shakeSubject,
                     shakeToken = shakeToken,
                     onOpenKeypad = { key -> keypadTarget = key },
+                    onLinkedChange = onLinkedChange,
                 )
             }
 
@@ -282,10 +295,12 @@ private fun SubjectCard(
     shakeSubject: Subject?,
     shakeToken: Int,
     onOpenKeypad: (FieldKey) -> Unit,
+    onLinkedChange: (Subject, Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val cardColor = MaterialTheme.colorScheme.surface
-    val linked = draft.linked && subject.hasAssigned
+    // 联动是**按科**的：这一科关掉不影响别的科目
+    val linked = draft.isLinked(subject) && subject.hasAssigned
     val activeKind = draft.activeKind(subject)
     val raw = draft.rawOf(subject)
     val assigned = draft.assignedOf(subject)
@@ -341,7 +356,8 @@ private fun SubjectCard(
                     )
                     Spacer(Modifier.weight(1f))
                     if (subject.hasAssigned) {
-                        LinkChip(linked = draft.linked, onClick = { draft.setLinked(!draft.linked) })
+                        val on = draft.isLinked(subject)
+                        LinkChip(linked = on, onClick = { onLinkedChange(subject, !on) })
                     }
                 }
 

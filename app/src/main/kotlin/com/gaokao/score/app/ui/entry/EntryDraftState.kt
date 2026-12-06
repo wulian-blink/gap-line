@@ -27,7 +27,7 @@ internal data class FieldKey(val subject: Subject, val kind: FieldKind)
  * 为什么它是一等公民而不是一堆散状态：取消"保存"按钮之后，草稿本身就承担了
  * "这条记录写没写过、写的是哪一条、还差什么"的全部判断。它：
  * - 持有记录 id：自动保存按 id 就地更新，改分数不会变成多条记录；
- * - 持有日期：右上角"+"可以强行开一条新记录，此时同一天允许并存两条；
+ * - 持有日期：换日期时先换 id，旧 id 留给旧日期，新 id 配新日期；
  * - 用 [revision] 当自动保存的防抖信号：任何值/日期变化都 +1，UI 不关心谁改的。
  *
  * 所有读值动作都必须发生在最内层 Composables 里（卡片/轮子），父级只传引用不读值，
@@ -37,17 +37,18 @@ internal class EntryDraftState private constructor(
     initialId: String,
     initialDateIso: String,
     val values: SnapshotStateMap<FieldKey, Int?>,
-    initialLinked: Boolean,
+    initialLinked: Map<Subject, Boolean>,
     val active: SnapshotStateMap<Subject, FieldKind>,
+    initialPersisted: Boolean,
+    initialNote: String,
 ) {
     /**
      * 下面这几个字段必须是**快照状态**（mutableStateOf / mutableIntStateOf），不能写成普通 var。
      *
      * 它们不是"只在内部用的数据"：id 被 Saver 读、dateIso 被录入页左上角的日期按钮直读、
-     * linked 被卡片头部的联动芯片读、revision 被 AppRoot 的 snapshotFlow 旁听。
+     * revision 被 AppRoot 的 snapshotFlow 旁听、persisted 决定"清空后要不要删库里的空壳"。
      * 写成普通 var 时写入不会产生快照变更，表现是：
-     * - 选完日期，左上角「考试日期」纹丝不动（就是这次报的 bug）；
-     * - 联动开关点了没反应，两个滚轮一直灰着；
+     * - 选完日期，左上角「考试日期」纹丝不动（就是那次报的 bug）；
      * - snapshotFlow { draft.revision } 只发射一次初值，自动保存彻底不跑。
      * 回归断言见 EntryStateSpec.observability()。
      */
@@ -58,13 +59,15 @@ internal class EntryDraftState private constructor(
         private set
 
     /**
-     * 联动开关：关掉之后两张轮子互不影响（灰态也随之消失）。
-     * 这里写成「状态 + 只读属性」而不是 `var linked by mutableStateOf(...)`：
-     * 委托属性的私有 setter 会生成 setLinked(Z)，和下面的 setLinked(Boolean) 撞 JVM 签名。
+     * 联动开关是**按科**的：[Subject] -> 是否联动。
+     *
+     * 用 SnapshotStateMap 而不是普通 Map，是因为每张卡头部都有一个联动芯片，
+     * 某科切换时只该重组那一张卡。缺省（键不存在）视为联动。
      */
-    val linked: Boolean get() = linkedState.value
-
-    private val linkedState = mutableStateOf(initialLinked)
+    private val linkedState: SnapshotStateMap<Subject, Boolean> =
+        mutableStateMapOf<Subject, Boolean>().apply {
+            Subject.ORDER.forEach { put(it, initialLinked[it] ?: true) }
+        }
 
     /** 任何变化都 +1，自动保存按它做 600ms 防抖。 */
     var revision: Int by mutableIntStateOf(0)
@@ -72,6 +75,19 @@ internal class EntryDraftState private constructor(
 
     /** 是否已经用持久化数据做过初值播种（从 Bundle 恢复时不能再播种一次，否则覆盖用户输入）。 */
     internal var seeded: Boolean = false
+
+    /**
+     * 当前草稿对应的那条记录是否已经在库里。
+     *
+     * 只在两个地方用得上：seed / loadSheet 之后是 true，startNew 之后是 false；
+     * 用户把一条已落库的记录清空时，AppRoot 据此把库里那条空壳删掉，
+     * 不然历史里会留一条"待补全 0/6"的空记录。
+     */
+    var persisted: Boolean by mutableStateOf(initialPersisted)
+        private set
+
+    /** 记录备注。App 里没有编辑入口，但导入的备份可能带，载入再保存不能把它抹掉。 */
+    private var note: String by mutableStateOf(initialNote)
 
     // ---------- 读 ----------
 
@@ -82,6 +98,9 @@ internal class EntryDraftState private constructor(
 
     fun activeKind(subject: Subject): FieldKind = active[subject] ?: FieldKind.RAW
 
+    /** 该科是否联动。关掉之后这一科的两个轮子互不影响（灰态也随之消失）。 */
+    fun isLinked(subject: Subject): Boolean = linkedState[subject] ?: true
+
     fun isComplete(): Boolean = Subject.ORDER.all { rawOf(it) != null }
 
     fun hasAnyValue(): Boolean = values.values.any { it != null }
@@ -91,31 +110,39 @@ internal class EntryDraftState private constructor(
     /** 第一张缺卷面分的卡片下标（和 [Subject.ORDER] 对齐，卡片顺序就是这个顺序）。 */
     fun firstMissingIndex(): Int = Subject.ORDER.indexOfFirst { rawOf(it) == null }
 
-    /** 六科齐全才是一条合法记录；不齐返回 null（自动保存据此"不落库"）。 */
+    /**
+     * 有任意值就出一条记录（**半条也存**）。
+     *
+     * 改版前这里要求六科齐全才返回，于是"填了三科就换日期"等于把三科扔了。
+     * 现在半条会照常落库、进历史的"待补全"，但 [ScoreSheet.isComplete] 为 false，
+     * 不参与总分/趋势/目标线比较（过滤在 core 的 Stats 和 ScoreService 里）。
+     */
     fun toSheet(): ScoreSheet? {
-        if (!isComplete()) return null
+        if (!hasAnyValue()) return null
         val date = runCatching { LocalDate.parse(dateIso) }.getOrElse { LocalDate.now() }
-        val scores = Subject.ORDER.associateWith { subject ->
-            SubjectScore(
-                subject = subject,
-                raw = rawOf(subject) ?: 0,
-                assigned = assignedOf(subject),
-            )
-        }
-        return ScoreSheet(id = id, date = date, scores = scores, note = "")
+        val scores = Subject.ORDER.mapNotNull { subject ->
+            val raw = rawOf(subject)
+            val assigned = assignedOf(subject)
+            if (raw == null && assigned == null) return@mapNotNull null
+            SubjectScore(subject = subject, raw = raw, assigned = assigned)
+        }.associateBy { it.subject }
+        return ScoreSheet(id = id, date = date, scores = scores, note = note)
     }
 
     // ---------- 写 ----------
 
     /**
      * 用户把某个轮子停到了某个值（滚动停稳或键盘输入）。
-     * 联动开着且这是再选科目时，同一张卡另一个轮子立刻被推到换算值——它会自己滚动过去。
+     * 这一科联动开着且是再选科目时，同一张卡另一个轮子立刻被推到换算值——它会自己滚动过去。
      * 注意只改"另一边"，不改自己：自己就是用户刚拨到的位置。
+     *
+     * 联动是按科判断的：别的科目开没开联动，和这一科无关，所以永远不会出现
+     * "改 A 科把 B 科手改的赋分冲掉"。
      */
     fun setValue(key: FieldKey, value: Int?) {
         if (values[key] == value) return
         values[key] = value
-        if (linked && key.subject.hasAssigned) {
+        if (isLinked(key.subject) && key.subject.hasAssigned) {
             val other = FieldKey(
                 key.subject,
                 if (key.kind == FieldKind.RAW) FieldKind.ASSIGNED else FieldKind.RAW,
@@ -131,55 +158,105 @@ internal class EntryDraftState private constructor(
         active[subject] = kind
     }
 
-    /** 联动开关。打开的一瞬间以当前主动轮为准把另一边对齐，避免"开了但两个数对不上"。 */
-    fun setLinked(value: Boolean) {
-        if (linked == value) return
-        linkedState.value = value
-        if (value) {
-            Subject.ORDER.filter { it.hasAssigned }.forEach { subject ->
-                val from = activeKind(subject)
-                val other = FieldKey(
-                    subject,
-                    if (from == FieldKind.RAW) FieldKind.ASSIGNED else FieldKind.RAW,
-                )
-                val next = derive(subject, from)
-                if (values[other] != next) values[other] = next
-            }
-        }
+    /**
+     * 联动开关（按科）。开和关都**不动任何数值**。
+     *
+     * 这是用户明确要求的行为：独立模式下手工改过的赋分，重新打开联动时必须原样保留，
+     * 只有他下一次拨某一侧的滚轮时才按估算重算另一侧。改版前是"一开联动就把所有
+     * 再选科目按主动侧重算一遍"，那正是"切到另一个科目录分，上个科目手改的赋分被覆盖"的根因。
+     */
+    fun setLinked(subject: Subject, value: Boolean) {
+        if (isLinked(subject) == value) return
+        linkedState[subject] = value
         revision++
     }
 
-    fun setDate(iso: String) {
+    /** 首次播种前用设置里的联动偏好打底（不触发 revision，避免刚启动就写库）。 */
+    fun applyLinkedDefaults(linked: Map<Subject, Boolean>) {
+        Subject.ORDER.forEach { subject ->
+            linkedState[subject] = linked[subject] ?: true
+        }
+    }
+
+    /**
+     * 换日期。
+     *
+     * 稿子里已经有值（不管填没填满）就换一条**新记录**：旧 id 留给旧日期，新 id 配新日期。
+     * 这是"日期选择器"那个 bug 的正解——改版前只改 dateIso，而自动保存按 id 覆盖，
+     * 于是整条记录被搬到新日期上，旧日期什么都没留下。
+     * 落库由 AppRoot 负责（它先拿 [toSheet] 存旧 id，再调这里）。
+     *
+     * 空稿直接改日期：库里本来就没有它，不需要换 id。
+     */
+    fun switchDate(iso: String) {
         if (dateIso == iso) return
+        if (hasAnyValue()) {
+            id = UUID.randomUUID().toString()
+            values.keys.forEach { key -> values[key] = null }
+            active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
+            persisted = false
+            note = ""
+        }
         dateIso = iso
         revision++
     }
 
-    /** 稿子为空时用持久化数据播种：今天已经有记录就续写它，否则留空。 */
-    fun seed(today: LocalDate, sheet: ScoreSheet?) {
-        seeded = true
-        if (sheet == null || hasAnyValue()) return
+    /**
+     * 载入一条已保存的记录继续编辑（历史页点进来、或者换到已有记录的日期）。
+     * 联动开关不动：它是用户偏好，不随记录走。
+     */
+    fun loadSheet(sheet: ScoreSheet) {
         id = sheet.id
         dateIso = sheet.date.toString()
+        note = sheet.note
         Subject.ORDER.forEach { subject ->
             val score = sheet.scoreOf(subject)
             values[FieldKey(subject, FieldKind.RAW)] = score?.raw
             if (subject.hasAssigned) {
                 values[FieldKey(subject, FieldKind.ASSIGNED)] = score?.assigned
             }
-            active[subject] = FieldKind.RAW
+            // 只有赋分没有卷面的科目，主动方给赋分那一侧，免得灰态指错方向
+            active[subject] = if (score?.raw == null && score?.assigned != null) {
+                FieldKind.ASSIGNED
+            } else {
+                FieldKind.RAW
+            }
         }
+        persisted = true
+        revision++
+    }
+
+    /** 稿子为空时用持久化数据播种：今天已经有记录就续写它（包括半条），否则留空。 */
+    fun seed(today: LocalDate, sheet: ScoreSheet?) {
+        seeded = true
+        if (sheet == null || hasAnyValue()) return
+        loadSheet(sheet)
         revision = 0
     }
 
-    /** 右上角"+"：强行开一条新记录（同一天也允许并存两条）。联动开关保留。 */
-    fun startNew(today: LocalDate) {
+    /**
+     * 右上角"+"：同一天再记一次（沿用当前选中的日期，不强制回今天——用户可能正在补
+     * 前几天的考试）。联动设置保留，它是偏好不是记录数据。
+     */
+    fun startNew(iso: String) {
         id = UUID.randomUUID().toString()
-        dateIso = today.toString()
+        dateIso = iso
         values.keys.forEach { key -> values[key] = null }
         active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
+        persisted = false
+        note = ""
         revision = 0
         seeded = true
+    }
+
+    /** 落库成功后由 AppRoot 调用。 */
+    fun markPersisted() {
+        persisted = true
+    }
+
+    /** 记录被删掉（或清空）后由 AppRoot 调用。 */
+    fun markCleared() {
+        persisted = false
     }
 
     private fun derive(subject: Subject, from: FieldKind): Int? = when (from) {
@@ -188,7 +265,10 @@ internal class EntryDraftState private constructor(
     }
 
     companion object {
-        fun empty(today: LocalDate): EntryDraftState {
+        /** Bundle 里的布局版本。改了布局就 +1，旧布局直接放弃（宁可空草稿也不还原错数据）。 */
+        private const val SAVER_VERSION = "v2"
+
+        fun empty(today: LocalDate, linked: Map<Subject, Boolean> = emptyMap()): EntryDraftState {
             val values = mutableStateMapOf<FieldKey, Int?>()
             val active = mutableStateMapOf<Subject, FieldKind>()
             Subject.ORDER.forEach { subject ->
@@ -200,52 +280,74 @@ internal class EntryDraftState private constructor(
                 initialId = UUID.randomUUID().toString(),
                 initialDateIso = today.toString(),
                 values = values,
-                initialLinked = true,
+                initialLinked = linked,
                 active = active,
+                initialPersisted = false,
+                initialNote = "",
             )
         }
 
         /**
-         * Bundle 里只存字符串（一定可序列化）：
-         * id, 日期, 联动, 已播种, 6 个卷面分, 2 个赋分, 6 个主动方。
+         * Bundle 里只存字符串（一定可序列化），顺序：
+         * 版本, id, 日期, 已落库, 已播种, 6 个卷面分, 2 个赋分, 6 个主动方, 6 个联动。
          * 顺序由 [Subject.ORDER] / [Subject.hasAssigned] 唯一决定，还原一定对得上。
          */
         val Saver: Saver<EntryDraftState, Any> = listSaver(
             save = { draft ->
                 buildList {
+                    add(SAVER_VERSION)
                     add(draft.id)
                     add(draft.dateIso)
-                    add(if (draft.linked) "1" else "0")
+                    add(if (draft.persisted) "1" else "0")
                     add(if (draft.seeded) "1" else "0")
                     Subject.ORDER.forEach { add(draft.rawOf(it)?.toString().orEmpty()) }
                     Subject.ORDER.filter { it.hasAssigned }
                         .forEach { add(draft.assignedOf(it)?.toString().orEmpty()) }
                     Subject.ORDER.forEach { add(draft.activeKind(it).name) }
+                    Subject.ORDER.forEach { add(if (draft.isLinked(it)) "1" else "0") }
+                    add(draft.note)
                 }
             },
             restore = { saved ->
                 val values = mutableStateMapOf<FieldKey, Int?>()
                 val active = mutableStateMapOf<Subject, FieldKind>()
                 val rawCount = Subject.ORDER.size
+                val assignedCount = Subject.ORDER.count { it.hasAssigned }
+                val base = 5
+                val activeBase = base + rawCount + assignedCount
+                val linkedBase = activeBase + rawCount
                 fun at(index: Int): String = saved.getOrNull(index) as? String ?: ""
                 fun intAt(index: Int): Int? = at(index).takeIf { it.isNotBlank() }?.toIntOrNull()
+
+                // 版本对不上（例如升级后系统恢复了旧版本留下的 Bundle）：给一份空草稿，
+                // 不要按新布局去读旧数据，否则日期/分数会错位。
+                if (at(0) != SAVER_VERSION) {
+                    return@listSaver empty(LocalDate.now())
+                }
+
                 Subject.ORDER.forEachIndexed { index, subject ->
-                    values[FieldKey(subject, FieldKind.RAW)] = intAt(4 + index)
+                    values[FieldKey(subject, FieldKind.RAW)] = intAt(base + index)
                 }
                 Subject.ORDER.filter { it.hasAssigned }.forEachIndexed { index, subject ->
-                    values[FieldKey(subject, FieldKind.ASSIGNED)] = intAt(4 + rawCount + index)
+                    values[FieldKey(subject, FieldKind.ASSIGNED)] =
+                        intAt(base + rawCount + index)
                 }
                 Subject.ORDER.forEachIndexed { index, subject ->
-                    val name = at(4 + rawCount + 2 + index)
+                    val name = at(activeBase + index)
                     active[subject] = FieldKind.entries.firstOrNull { it.name == name } ?: FieldKind.RAW
                 }
+                val linked = Subject.ORDER.associateWith { subject ->
+                    at(linkedBase + Subject.ORDER.indexOf(subject)) != "0"
+                }
                 EntryDraftState(
-                    initialId = saved[0],
-                    initialDateIso = saved[1],
+                    initialId = at(1),
+                    initialDateIso = at(2),
                     values = values,
-                    initialLinked = saved[2] == "1",
+                    initialLinked = linked,
                     active = active,
-                ).also { it.seeded = saved[3] == "1" }
+                    initialPersisted = at(3) == "1",
+                    initialNote = at(linkedBase + rawCount),
+                ).also { it.seeded = at(4) == "1" }
             },
         )
     }

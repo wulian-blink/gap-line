@@ -20,10 +20,13 @@ public object Stats {
 
     /**
      * 连续记录天数：从今天（或昨天，若今天还没记）往前数连续的记录日。
+     *
+     * 只数**完整**记录：半条（录到一半）不算打过卡，否则"点进去看一眼就退出"也会
+     * 把连续天数续上，督促就失效了。
      */
     public fun streakDays(sheets: List<ScoreSheet>, today: LocalDate): Int {
-        if (sheets.isEmpty()) return 0
-        val days = sheets.map { it.date }.toSortedSet()
+        val days = sheets.filter { it.isComplete }.map { it.date }.toSortedSet()
+        if (days.isEmpty()) return 0
         var cursor = if (days.contains(today)) today else today.minusDays(1)
         if (!days.contains(cursor)) return 0
         var count = 0
@@ -34,12 +37,12 @@ public object Stats {
         return count
     }
 
-    /** 按时间升序生成趋势序列。 */
+    /** 按时间升序生成趋势序列。半条记录不进趋势（分数不全，画上去是假数据）。 */
     public fun trend(
         sheets: List<ScoreSheet>,
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
-    ): List<TrendPoint> = sheets.sortedBy { it.date }.map { sheet ->
+    ): List<TrendPoint> = sheets.filter { it.isComplete }.sortedBy { it.date }.map { sheet ->
         val total = sheet.total(basis)
         val target = ScoreEngine.pickTargetLine(lines, total)
         TrendPoint(
@@ -50,12 +53,12 @@ public object Stats {
         )
     }
 
-    /** 最近一次成绩与上一次相比的总分变化（无更早记录时为 null）。 */
+    /** 最近一次成绩与上一次相比的总分变化（无更早记录时为 null）。只比完整记录。 */
     public fun recentImprovement(
         sheets: List<ScoreSheet>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): Int? {
-        val sorted = sheets.sortedBy { it.date }
+        val sorted = sheets.filter { it.isComplete }.sortedBy { it.date }
         if (sorted.size < 2) return null
         val last = sorted[sorted.size - 1].total(basis)
         val prev = sorted[sorted.size - 2].total(basis)

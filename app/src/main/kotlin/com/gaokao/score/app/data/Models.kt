@@ -8,7 +8,8 @@ public const val SCHEMA_VERSION: Int = 1
 @Serializable
 public data class SubjectScoreDto(
     val subject: String,
-    val raw: Int,
+    /** 卷面分。可空：联动关掉时用户可能只填了赋分，这时记录是"半条"。 */
+    val raw: Int? = null,
     val assigned: Int? = null,
 )
 
@@ -41,6 +42,13 @@ public data class SettingsDto(
     val basis: String = "ASSIGNED",
     /** 高考日期（ISO-8601，默认 6 月 7 日）。 */
     val examDate: String = "2027-06-07",
+    /**
+     * 每科「卷面 ↔ 赋分」联动开关，键是科目名（见 [com.gaokao.score.core.Subject]）。
+     *
+     * 缺省 = 联动：老数据里没有这个字段，读出来就当全开，行为跟改版前一致。
+     * 只有再选科目（化/地）有意义，其余科目读了也会被忽略。
+     */
+    val linked: Map<String, Boolean> = emptyMap(),
 )
 
 /** 全部持久化数据（也是导入导出 zip 中 data.json 的结构）。 */
