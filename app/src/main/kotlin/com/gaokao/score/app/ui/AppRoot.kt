@@ -49,6 +49,7 @@ import com.gaokao.score.app.ui.home.HomeScreen
 import com.gaokao.score.app.ui.settings.SettingsScreen
 import com.gaokao.score.app.widget.WidgetUpdater
 import com.gaokao.score.core.ScoreSheet
+import com.gaokao.score.core.Subject
 import java.time.LocalDate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -192,7 +193,7 @@ public fun AppRoot() {
     }
 
     // 联动开关按科写进设置（用户偏好，不随记录走）
-    val changeLinked: (com.gaokao.score.core.Subject, Boolean) -> Unit = { subject, value ->
+    val changeLinked: (Subject, Boolean) -> Unit = { subject, value ->
         draft.setLinked(subject, value)
         scope.launch {
             repository.update { existing ->
