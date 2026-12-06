@@ -97,4 +97,7 @@ dependencies {
     implementation(libs.compose.material.icons.extended)
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.compose.ui.tooling)
+
+    // 录入状态机的断言（EntryStateSpec）：纯 JVM，不碰 Android API，所以不需要 Robolectric
+    testImplementation(libs.junit)
 }

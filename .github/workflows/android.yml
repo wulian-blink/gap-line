@@ -52,8 +52,10 @@ jobs:
           cache-read-only: false
 
       # 1) 纯 Kotlin 规则引擎：目标线进阶 / 色阶阈值 / 双口径 / 统计
-      - name: 单元测试（core）
-        run: ./gradlew :core:test --stacktrace
+      - name: 单元测试（core + 录入状态机）
+        run: |
+          ./gradlew :core:test --stacktrace
+          ./gradlew :app:testDebugUnitTest --stacktrace
 
       # 2) 完整打包（这一步才会真正校验 Compose UI 与小组件）
       - name: 打包 debug APK
