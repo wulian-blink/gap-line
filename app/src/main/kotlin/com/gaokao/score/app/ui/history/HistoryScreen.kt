@@ -99,14 +99,10 @@ public fun HistoryScreen(
     val context = LocalContext.current
     val basis = snapshot.basis
 
-    // snapshot.sheets 是"日期升序 + 同一天按录入顺序"，反转就是"新→旧、同一天后记的在前"。
-    // 不要再 sortedByDescending：稳定排序会让同一天的两条保持旧在前，顺序看起来是错的。
-    val complete = remember(snapshot.sheets) {
-        snapshot.sheets.asReversed().filter { it.isComplete }
-    }
-    val incomplete = remember(snapshot.sheets) {
-        snapshot.sheets.asReversed().filterNot { it.isComplete }
-    }
+    // Snapshot 里已经分好类（complete 升序、incomplete 新→旧），这里只把完整记录翻成新→旧。
+    // 不要自己 sortedByDescending：稳定排序会让同一天的两条保持"旧在前"，顺序看起来是错的。
+    val complete = remember(snapshot.complete) { snapshot.complete.asReversed() }
+    val incomplete = remember(snapshot.incomplete) { snapshot.incomplete }
 
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
