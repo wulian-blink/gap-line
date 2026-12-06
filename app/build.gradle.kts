@@ -3,7 +3,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    // AGP 9 起 Kotlin 编译内置，不要再应用 kotlin-android（会报插件冲突）；
+    // KGP 版本由下面这两个 Kotlin 编译器插件声明（都指向同一个 kotlin 版本）
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.compiler)
 }
