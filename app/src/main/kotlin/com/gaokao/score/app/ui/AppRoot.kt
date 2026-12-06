@@ -23,22 +23,35 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.ScoreService
+import com.gaokao.score.app.data.toDto
+import com.gaokao.score.app.ui.entry.EntryDraftState
 import com.gaokao.score.app.ui.entry.EntryScreen
 import com.gaokao.score.app.ui.history.HistoryScreen
 import com.gaokao.score.app.ui.home.HomeScreen
 import com.gaokao.score.app.ui.settings.SettingsScreen
+import com.gaokao.score.app.widget.WidgetUpdater
+import java.time.LocalDate
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String) {
     Home("目标"),
@@ -47,21 +60,96 @@ private enum class Tab(val label: String) {
     Settings("设置"),
 }
 
-/** 应用根组件：底部四个页签 + 数据订阅。 */
+/** 自动保存的防抖窗口：滚轮停下 600ms 才落库，中途继续滑就只算最后一次。 */
+private const val SaveDebounceMs = 600L
+
+/** 小组件的防抖窗口：它要画 Bitmap，比写 DataStore 贵得多。 */
+private const val WidgetDebounceMs = 1500L
+
+/**
+ * 应用根组件：底部四个页签 + 数据订阅 + 录入草稿 + 自动保存。
+ *
+ * 录入草稿放在这一层而不是 EntryScreen 内部，原因有两个：
+ * 1. 底部导航要拦"还没填完就切页"——它必须先能看见草稿；
+ * 2. 换页签时草稿不能丢——rememberSaveable 挂在根上，切走切回、旋屏、进程被回收都还在。
+ */
 @Composable
 public fun AppRoot() {
     val context = LocalContext.current
     val repository = remember { AppRepository.get(context) }
     val data by repository.data.collectAsStateWithLifecycle(initialValue = null)
+    val scope = rememberCoroutineScope()
+
     var tab by rememberSaveable { mutableIntStateOf(Tab.Home.ordinal) }
+    val draft = rememberSaveable(saver = EntryDraftState.Saver) { EntryDraftState.empty(LocalDate.now()) }
+
+    // 点了别的页签但录入没填完：先把用户送回缺的那张卡，再记住他想去哪个页签
+    var pendingTab by remember { mutableIntStateOf(-1) }
+    var focusMissingToken by remember { mutableIntStateOf(0) }
+    var widgetJob by remember { mutableStateOf<Job?>(null) }
 
     val snapshot = remember(data) { data?.let { ScoreService.build(it) } }
     val current = snapshot
 
-    // 每个页签自己的 rememberSaveable 状态（滚动位置、录入草稿）都留在这里，
-    // 切走再切回来不会丢，用户感觉是"页面还在"，而不是每次都重建。
+    // 首次拿到数据时播种：今天已经有记录就续写它，否则留空。
+    LaunchedEffect(current) {
+        val loaded = current ?: return@LaunchedEffect
+        if (draft.seeded) return@LaunchedEffect
+        val today = LocalDate.now()
+        draft.seed(today, loaded.sheets.lastOrNull { it.date == today })
+    }
+
+    // 自动保存：不读 draft.revision 参与组合（否则每滚一格就整页重组），用 snapshotFlow 旁听。
+    LaunchedEffect(repository) {
+        snapshotFlow { draft.revision }
+            .drop(1)
+            .collectLatest {
+                delay(SaveDebounceMs)
+                val sheet = draft.toSheet() ?: return@collectLatest
+                val dto = sheet.toDto()
+                repository.update { existing ->
+                    val found = existing.sheets.any { it.id == dto.id }
+                    existing.copy(
+                        sheets = if (found) {
+                            existing.sheets.map { if (it.id == dto.id) dto else it }
+                        } else {
+                            existing.sheets + dto
+                        },
+                    )
+                }
+                widgetJob?.cancel()
+                widgetJob = scope.launch {
+                    delay(WidgetDebounceMs)
+                    runCatching { WidgetUpdater.refreshAll(context) }
+                }
+            }
+    }
+
+    // 每个页签自己的 rememberSaveable 状态（滚动位置等）都留在这里，切走再切回来不会丢。
     val screenStates = rememberSaveableStateHolder()
     val motionScale = rememberSystemMotionScale()
+
+    // 页签切换的唯一入口：录入没填完时，第一次点只是"提醒"，同一个按钮点第二次才真的切。
+    val switchTab: (Int) -> Unit = { target ->
+        if (target != tab) {
+            val blocked = draft.hasAnyValue() && !draft.isComplete()
+            when {
+                !blocked -> {
+                    pendingTab = -1
+                    tab = target
+                }
+                pendingTab == target -> {
+                    pendingTab = -1
+                    tab = target
+                }
+                else -> {
+                    pendingTab = target
+                    tab = Tab.Entry.ordinal
+                    focusMissingToken++
+                }
+            }
+        }
+    }
 
     CompositionLocalProvider(LocalMotionScale provides motionScale) {
         Scaffold(
@@ -70,7 +158,7 @@ public fun AppRoot() {
                     Tab.entries.forEach { item ->
                         NavigationBarItem(
                             selected = tab == item.ordinal,
-                            onClick = { tab = item.ordinal },
+                            onClick = { switchTab(item.ordinal) },
                             icon = {
                                 Icon(
                                     imageVector = when (item) {
@@ -130,13 +218,15 @@ public fun AppRoot() {
                     when (currentTab) {
                         Tab.Home -> HomeScreen(
                             snapshot = current,
-                            onAddRecord = { tab = Tab.Entry.ordinal },
+                            onAddRecord = { switchTab(Tab.Entry.ordinal) },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Tab.Trend -> HistoryScreen(snapshot = current, modifier = Modifier.fillMaxSize())
                         Tab.Entry -> EntryScreen(
                             snapshot = current,
-                            onSaved = { tab = Tab.Home.ordinal },
+                            draft = draft,
+                            focusMissingToken = focusMissingToken,
+                            onNewRecord = { draft.startNew(LocalDate.now()) },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Tab.Settings -> SettingsScreen(snapshot = current, modifier = Modifier.fillMaxSize())

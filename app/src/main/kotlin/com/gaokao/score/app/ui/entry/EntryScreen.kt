@@ -2,302 +2,556 @@ package com.gaokao.score.app.ui.entry
 
 import android.app.DatePickerDialog
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.ScoreService
-import com.gaokao.score.app.data.toDto
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.components.formatDelta
+import com.gaokao.score.app.ui.components.gapColor
 import com.gaokao.score.app.ui.motionDuration
-import com.gaokao.score.app.widget.WidgetUpdater
-import com.gaokao.score.core.ScoreSheet
+import com.gaokao.score.core.AssignScore
+import com.gaokao.score.core.ScoreBasis
+import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.Subject
-import com.gaokao.score.core.SubjectScore
 import java.time.LocalDate
-import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** 录入页的两份草稿：卷面分 / 赋分（只有再选科目有后者）。 */
-private enum class DraftField { RAW, ASSIGNED }
+/** 相邻卡露边的宽度：让用户知道"还能往左滑"。 */
+private val PagePeek = 26.dp
+
+/** 卡间距。 */
+private val PageGap = 12.dp
 
 /**
- * 一次录入的草稿状态（6 科的输入原文）。
+ * 成绩录入：一科一张卡，左右滑；卡内滚轮上下滑选数字。
  *
- * 为什么把它单独拎成一个类：以前两个 `SnapshotStateMap` 直接挂在 EntryScreen 的父作用域上，
- * 父作用域里只要出现一次 `rawText[subject]`，整页（6 个 OutlinedTextField + 所有 Card）
- * 就都订阅了这两个 map —— 敲一个字符，整页重组。现在父级只把 draft 往下传、从不读值，
- * 读 map 的动作全部发生在最内层的 [NumberField] 里，一次按键只重组当前那个输入框。
- *
- * 另外它实现了 rememberSaveable 的 Saver：切页签（或进程被回收）后输入内容还在，
- * 以前用 remember，切走就全丢了。
+ * 这个页面没有"保存"按钮：值一变就由 AppRoot 防抖落库（[EntryDraftState.revision]）。
+ * 没填完时用户想切走，AppRoot 会先把他送回来（[focusMissingToken] 就是那个"回来"的信号）。
  */
-private class EntryDraft(
-    val raw: SnapshotStateMap<Subject, String>,
-    val assigned: SnapshotStateMap<Subject, String>,
+@Composable
+internal fun EntryScreen(
+    snapshot: ScoreService.Snapshot,
+    draft: EntryDraftState,
+    focusMissingToken: Int,
+    onNewRecord: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    /** 取某一份 map。只返回引用，不读任何值，所以调用它不会订阅状态。 */
-    fun field(kind: DraftField): SnapshotStateMap<Subject, String> = when (kind) {
-        DraftField.RAW -> raw
-        DraftField.ASSIGNED -> assigned
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(pageCount = { Subject.ORDER.size })
+    var keypadTarget by remember { mutableStateOf<FieldKey?>(null) }
+    var shakeSubject by remember { mutableStateOf<Subject?>(null) }
+    var shakeToken by remember { mutableIntStateOf(0) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+
+    // 用户点了别的页签但还有科目没填：AppRoot 把 tab 拉回录入页并把 token +1，
+    // 这里滚到第一张缺的卡、抖一下。
+    LaunchedEffect(focusMissingToken) {
+        if (focusMissingToken <= 0) return@LaunchedEffect
+        val target = draft.firstMissingIndex()
+        if (target < 0) return@LaunchedEffect
+        pagerState.animateScrollToPage(target)
+        shakeSubject = Subject.ORDER[target]
+        shakeToken++
     }
 
-    companion object {
-        /** 用上一条记录的分数作初值；没有历史记录就是全空。 */
-        fun from(latest: ScoreSheet?): EntryDraft {
-            val raw = mutableStateMapOf<Subject, String>()
-            val assigned = mutableStateMapOf<Subject, String>()
-            Subject.ORDER.forEach { subject ->
-                val score = latest?.scoreOf(subject)
-                raw[subject] = score?.raw?.toString().orEmpty()
-                if (subject.hasAssigned) {
-                    assigned[subject] = score?.assigned?.toString().orEmpty()
+    val date = remember(draft.dateIso) {
+        runCatching { LocalDate.parse(draft.dateIso) }.getOrNull() ?: LocalDate.now()
+    }
+    val filled = Subject.ORDER.map { draft.rawOf(it) != null }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // ---------- 标题 + 右上角"+" ----------
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "记录一次成绩",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                if (draft.isComplete()) {
+                    Text(
+                        text = "已自动记录",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .pointerInput(Unit) { detectTapGestures { onNewRecord() } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "新增一条记录",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            return EntryDraft(raw = raw, assigned = assigned)
+
+            // ---------- 日期 + 第几科 ----------
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        DatePickerDialog(
+                            context,
+                            { _, year, month, day ->
+                                draft.setDate(LocalDate.of(year, month + 1, day).toString())
+                            },
+                            date.year,
+                            date.monthValue - 1,
+                            date.dayOfMonth,
+                        ).show()
+                    },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Text("考试日期：${draft.dateIso}", style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "第 ${pagerState.currentPage + 1}/${Subject.ORDER.size} 科",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // ---------- 科目点栏 ----------
+            SubjectDots(
+                subjects = Subject.ORDER,
+                current = pagerState.currentPage,
+                filled = filled,
+                onJump = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+                onPreview = { index ->
+                    // 长按拖动时卡片实时跟手：每次都开一个 scrollToPage，旧的取消掉
+                    previewJob?.cancel()
+                    previewJob = scope.launch { pagerState.scrollToPage(index) }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            // ---------- 卡片 ----------
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = PagePeek, vertical = 6.dp),
+                pageSpacing = PageGap,
+            ) { index ->
+                SubjectCard(
+                    subject = Subject.ORDER[index],
+                    pageIndex = index,
+                    pagerState = pagerState,
+                    draft = draft,
+                    snapshot = snapshot,
+                    shakeSubject = shakeSubject,
+                    shakeToken = shakeToken,
+                    onOpenKeypad = { key -> keypadTarget = key },
+                )
+            }
+
+            Text(
+                text = "上下滑滚轮填分，停稳即自动保存；化/地赋分按估算自动带出，可手改",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 6.dp),
+            )
+        }
+
+        // ---------- 自绘数字键盘 ----------
+        val target = keypadTarget
+        AnimatedVisibility(
+            visible = target != null,
+            enter = slideInVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
+                fadeIn(animationSpec = tween(motionDuration(Motion.Fast))),
+            exit = slideOutVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
+                fadeOut(animationSpec = tween(motionDuration(Motion.Fast))),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            if (target != null) {
+                val range = if (target.kind == FieldKind.RAW) {
+                    0..target.subject.fullScore
+                } else {
+                    AssignScore.MIN_ASSIGNED..target.subject.fullScore
+                }
+                NumberPad(
+                    title = target.subject.label + " · " +
+                        if (target.kind == FieldKind.RAW) "卷面分" else "赋分",
+                    subtitle = "可填 ${range.first}–${range.last}，留空表示不填",
+                    range = range,
+                    initial = draft.values[target],
+                    onConfirm = { value ->
+                        draft.activate(target.subject, target.kind)
+                        draft.setValue(target, value)
+                        keypadTarget = null
+                    },
+                    onDismiss = { keypadTarget = null },
+                )
+            }
         }
     }
 }
 
-/**
- * 把两份 map 拍平成字符串列表存进 Bundle（共 6 + 2 = 8 项）：
- * 先是 Subject.ORDER 的 6 个卷面分，再是有赋分的科目的赋分。
- * 顺序由 core 的 [Subject.ORDER] / [Subject.hasAssigned] 唯一决定，所以还原一定能对上。
- */
-private val EntryDraftSaver: Saver<EntryDraft, Any> = listSaver<EntryDraft, String>(
-    save = { draft ->
-        Subject.ORDER.map { draft.raw[it].orEmpty() } +
-            Subject.ORDER.filter { it.hasAssigned }.map { draft.assigned[it].orEmpty() }
-    },
-    restore = { saved ->
-        val raw = mutableStateMapOf<Subject, String>()
-        val assigned = mutableStateMapOf<Subject, String>()
-        Subject.ORDER.forEachIndexed { index, subject ->
-            raw[subject] = saved.getOrNull(index).orEmpty()
-        }
-        Subject.ORDER.filter { it.hasAssigned }.forEachIndexed { index, subject ->
-            assigned[subject] = saved.getOrNull(Subject.ORDER.size + index).orEmpty()
-        }
-        EntryDraft(raw = raw, assigned = assigned)
-    },
-)
-
-/** 成绩录入：语数英物填原始分；化/地填卷面分 + 赋分。 */
 @Composable
-public fun EntryScreen(
+private fun SubjectCard(
+    subject: Subject,
+    pageIndex: Int,
+    pagerState: PagerState,
+    draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
-    onSaved: () -> Unit,
-    modifier: Modifier = Modifier,
+    shakeSubject: Subject?,
+    shakeToken: Int,
+    onOpenKeypad: (FieldKey) -> Unit,
 ) {
-    val context = LocalContext.current
-    val repository = remember { AppRepository.get(context) }
-    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val cardColor = MaterialTheme.colorScheme.surface
+    val linked = draft.linked && subject.hasAssigned
+    val activeKind = draft.activeKind(subject)
+    val raw = draft.rawOf(subject)
+    val assigned = draft.assignedOf(subject)
+    val amplitude = with(density) { Motion.ShakeAmplitude.dp.toPx() }
 
-    // 初值只在这里读一次 snapshot，之后的输入全靠 draft 自己，不和外部数据抢重组。
-    val latest = snapshot.latest
-    val draft = rememberSaveable(saver = EntryDraftSaver) { EntryDraft.from(latest) }
-
-    // 日期存成 ISO 字符串再解析：String 一定是 Bundle 可存的，比直接塞 LocalDate 少一层顾虑。
-    var dateIso by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
-    val date = remember(dateIso) {
-        runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: LocalDate.now()
-    }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("记录一次成绩", style = MaterialTheme.typography.titleLarge)
-
-        OutlinedButton(
-            onClick = {
-                DatePickerDialog(
-                    context,
-                    { _, year, month, day -> dateIso = LocalDate.of(year, month + 1, day).toString() },
-                    date.year,
-                    date.monthValue - 1,
-                    date.dayOfMonth,
-                ).show()
-            },
-        ) {
-            Text("考试日期：${date}")
+    // 缺卡提醒的左右抖：Animatable 0..1 当进度，位移在 offset 里现算（不参与重组）
+    val shake = remember { Animatable(1f) }
+    LaunchedEffect(shakeToken) {
+        if (shakeToken > 0 && shakeSubject == subject) {
+            shake.snapTo(0f)
+            shake.animateTo(1f, tween(Motion.ShakeStep * 6))
         }
+    }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Subject.ORDER.forEach { subject ->
-                    if (subject.hasAssigned) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            NumberField(
-                                draft = draft,
-                                subject = subject,
-                                kind = DraftField.RAW,
-                                label = "${subject.label} 卷面",
-                                modifier = Modifier.weight(1f),
-                            )
-                            NumberField(
-                                draft = draft,
-                                subject = subject,
-                                kind = DraftField.ASSIGNED,
-                                label = "${subject.label} 赋分",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    } else {
-                        NumberField(
-                            draft = draft,
-                            subject = subject,
-                            kind = DraftField.RAW,
-                            label = "${subject.label}（满分 ${subject.fullScore}）",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+    Card(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                // 相邻卡：缩小、变暗、轻微外移。都按绘制帧现算，滑动时不重组。
+                val offset = pageIndex - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                val distance = abs(offset).coerceAtMost(1f)
+                scaleX = 1f - distance * 0.06f
+                scaleY = scaleX
+                alpha = 1f - distance * 0.45f
+            }
+            .offset {
+                if (shake.value >= 1f) {
+                    IntOffset.Zero
+                } else {
+                    IntOffset((sin(shake.value * PI.toFloat() * 6f) * amplitude).roundToInt(), 0)
+                }
+            },
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = cardColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            // ---------- 卡头 ----------
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(subject.label, style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "满分 ${subject.fullScore}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                if (subject.hasAssigned) {
+                    LinkChip(linked = draft.linked, onClick = { draft.setLinked(!draft.linked) })
                 }
             }
-        }
 
-        // 错误提示的高度变化用动画撑开，避免整列内容"跳"一下。
-        val errorMessage = error
-        AnimatedVisibility(
-            visible = errorMessage != null,
-            enter = fadeIn(animationSpec = tween(motionDuration(Motion.Fast))) +
-                expandVertically(animationSpec = tween(motionDuration(Motion.Fast))),
-            exit = fadeOut(animationSpec = tween(motionDuration(Motion.Fast))) +
-                shrinkVertically(animationSpec = tween(motionDuration(Motion.Fast))),
-        ) {
-            Text(
-                text = errorMessage.orEmpty(),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-
-        Button(
-            onClick = {
-                val result = buildSheet(date, draft)
-                when (result) {
-                    is SheetResult.Error -> error = result.message
-                    is SheetResult.Ok -> {
-                        error = null
-                        scope.launch {
-                            repository.update { data -> data.copy(sheets = data.sheets + result.sheet.toDto()) }
-                            runCatching { WidgetUpdater.refreshAll(context) }
-                            onSaved()
-                        }
-                    }
+            // ---------- 滚轮 ----------
+            if (subject.hasAssigned) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    WheelWithTap(
+                        slots = rawSlots(subject.fullScore),
+                        selected = raw,
+                        passive = linked && activeKind == FieldKind.ASSIGNED,
+                        fadeColor = cardColor,
+                        semanticsLabel = subject.label + " 卷面分",
+                        onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
+                        onTouch = { draft.activate(subject, FieldKind.RAW) },
+                        onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.RAW)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight(0.35f)
+                            .align(Alignment.CenterVertically)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    )
+                    WheelWithTap(
+                        slots = assignedSlots(subject.fullScore),
+                        selected = assigned,
+                        passive = linked && activeKind == FieldKind.RAW,
+                        fadeColor = cardColor,
+                        semanticsLabel = subject.label + " 赋分",
+                        onSelect = { draft.setValue(FieldKey(subject, FieldKind.ASSIGNED), it) },
+                        onTouch = { draft.activate(subject, FieldKind.ASSIGNED) },
+                        onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.ASSIGNED)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("保存这次成绩")
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "卷面",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (linked) "赋分（估算）" else "赋分",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                WheelWithTap(
+                    slots = rawSlots(subject.fullScore),
+                    selected = raw,
+                    passive = false,
+                    fadeColor = cardColor,
+                    semanticsLabel = subject.label + " 卷面分",
+                    onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
+                    onTouch = { draft.activate(subject, FieldKind.RAW) },
+                    onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.RAW)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            }
+
+            // ---------- 底部：目标线差距 ----------
+            Spacer(Modifier.height(6.dp))
+            GapFooter(subject = subject, draft = draft, snapshot = snapshot)
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "提示：赋分取决于全省排名，学校给的是赋分就直接填赋分；只有卷面分时，赋分可以先不填。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    }
+}
+
+/** 滚轮 + "点中间数字弹键盘"。点判定挂在父级，滚动仍然是子级 LazyColumn 的，互不抢。 */
+@Composable
+private fun WheelWithTap(
+    slots: List<WheelSlot>,
+    selected: Int?,
+    passive: Boolean,
+    fadeColor: Color,
+    semanticsLabel: String,
+    onSelect: (Int?) -> Unit,
+    onTouch: () -> Unit,
+    onOpenKeypad: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.pointerInput(semanticsLabel) {
+            detectTapGestures { onOpenKeypad() }
+        },
+    ) {
+        ValueWheel(
+            slots = slots,
+            selected = selected,
+            passive = passive,
+            fadeColor = fadeColor,
+            semanticsLabel = semanticsLabel,
+            onSelect = onSelect,
+            onTouch = onTouch,
+            modifier = Modifier.fillMaxSize(),
         )
     }
 }
 
-/**
- * 单个数字输入框。
- *
- * 关键点：[draft] 的 map 只在本函数内部读（`map[subject]`），父级不读，
- * 所以一次按键的重组范围就被限制在这一个输入框上。
- */
 @Composable
-private fun NumberField(
-    draft: EntryDraft,
+private fun GapFooter(
     subject: Subject,
-    kind: DraftField,
-    label: String,
-    modifier: Modifier = Modifier,
+    draft: EntryDraftState,
+    snapshot: ScoreService.Snapshot,
 ) {
-    val map = draft.field(kind)
-    val value = map[subject].orEmpty()
-    OutlinedTextField(
-        value = value,
-        onValueChange = { input -> map[subject] = input.filter { it.isDigit() }.take(3) },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier,
-    )
-}
-
-private sealed interface SheetResult {
-    data class Ok(val sheet: ScoreSheet) : SheetResult
-    data class Error(val message: String) : SheetResult
-}
-
-/** 只在点击"保存"时调用（不在组合期跑），所以这里读 draft 的 map 不会产生订阅。 */
-private fun buildSheet(date: LocalDate, draft: EntryDraft): SheetResult {
-    val scores = mutableMapOf<Subject, SubjectScore>()
-    Subject.ORDER.forEach { subject ->
-        val raw = draft.raw[subject]?.toIntOrNull()
-            ?: return SheetResult.Error("请填写${subject.label}的卷面分")
-        if (raw !in 0..subject.fullScore) {
-            return SheetResult.Error("${subject.label} 应在 0..${subject.fullScore} 之间")
-        }
-        val assigned = if (subject.hasAssigned) {
-            val text = draft.assigned[subject].orEmpty()
-            if (text.isBlank()) null else text.toIntOrNull()
-                ?: return SheetResult.Error("${subject.label}赋分格式不对")
-        } else {
-            null
-        }
-        if (assigned != null && assigned !in 0..subject.fullScore) {
-            return SheetResult.Error("${subject.label} 赋分应在 0..${subject.fullScore} 之间")
-        }
-        scores[subject] = SubjectScore(subject = subject, raw = raw, assigned = assigned)
+    val basis = snapshot.basis
+    val line = snapshot.assessment?.targetLine
+    val actual = when {
+        subject.hasAssigned && basis == ScoreBasis.ASSIGNED -> draft.assignedOf(subject)
+        else -> draft.rawOf(subject)
     }
-    return SheetResult.Ok(
-        ScoreSheet(
-            id = UUID.randomUUID().toString(),
-            date = date,
-            scores = scores,
-            note = "",
-        ),
-    )
+    val comparison = actual?.let { ScoreEngine.compareSubject(subject, it, line, basis) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "目标",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = comparison?.target?.toString() ?: "—",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = comparison?.let { formatDelta(it.delta) } ?: "—",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (comparison == null) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    gapColor(comparison.direction, comparison.level)
+                },
+            )
+        }
+        if (subject.hasAssigned) {
+            val raw = draft.rawOf(subject)
+            val assigned = draft.assignedOf(subject)
+            val warn = raw != null && assigned != null && assigned < raw
+            Text(
+                text = when {
+                    raw == null || assigned == null -> "赋分按估算自动带出，可手改"
+                    warn -> "赋分比卷面低 ${raw - assigned} 分，确认吗"
+                    else -> "赋分 − 卷面 = +${assigned - raw}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (warn) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinkChip(linked: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (linked) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        modifier = Modifier
+            .height(30.dp)
+            .pointerInput(linked) { detectTapGestures { onClick() } }
+            .semantics {
+                contentDescription = if (linked) "关闭卷面与赋分联动" else "开启卷面与赋分联动"
+            },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
+        ) {
+            Icon(
+                imageVector = if (linked) Icons.Filled.Link else Icons.Filled.LinkOff,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = if (linked) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                text = if (linked) "联动" else "独立",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (linked) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
 }

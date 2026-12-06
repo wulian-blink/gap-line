@@ -1,8 +1,12 @@
 package com.gaokao.score.app.ui
 
 import android.provider.Settings
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -30,6 +34,27 @@ public object Motion {
 
     /** 标准曲线：Material 的 emphasized-decelerate 近似，适合位移。 */
     public val Standard: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    // ---------- 弹簧参数 ----------
+    // 录入页的卡片换页、滚轮跟随、点栏展开都是"跟手 + 停稳"的动画，tween 做不出质感，
+    // 统一用 spring。damping 越小越弹，stiffness 越大回得越快；这里的四组是按
+    // "看得见回弹但不腻"调的初值，手感不对改这里，别在页面里写 spring(0.7f, 300f)。
+
+    /** 卡片停页：松手后轻微回弹到正中，交代"到位了"。 */
+    public val PageSettle: SpringSpec<Float> = spring(dampingRatio = 0.82f, stiffness = 520f)
+
+    /** 滚轮被另一个滚轮带动时的追赶：稍软，能看出来"数字自己在滑"。 */
+    public val WheelChase: SpringSpec<Float> = spring(dampingRatio = 0.9f, stiffness = 380f)
+
+    /** 点栏长按展开 / 松手收缩。 */
+    public val ScrubExpand: SpringSpec<Float> = spring(dampingRatio = 0.78f, stiffness = 420f)
+
+    /** 单个点被选中时的弹跳：阻尼低一点，才有一点点"咔"的手感。 */
+    public val DotPop: SpringSpec<Float> = spring(dampingRatio = 0.55f, stiffness = 700f)
+
+    /** 抖动提醒（缺卡）的幅度与单次时长。 */
+    public const val ShakeAmplitude: Float = 10f
+    public const val ShakeStep: Int = 60
 
     /**
      * 按系统设置缩放时长。
@@ -63,3 +88,11 @@ internal fun rememberSystemMotionScale(): Float {
 /** 按当前系统设置缩放一段时长（在 @Composable 里用）。 */
 @Composable
 public fun motionDuration(baseMs: Int): Int = Motion.scaled(baseMs, LocalMotionScale.current)
+
+/**
+ * 按系统"移除动画"设置挑弹簧：关掉动画的用户直接瞬变，不给他看位移。
+ * 用法：`val spec = motionSpring(Motion.PageSettle)`。
+ */
+@Composable
+public fun <T> motionSpring(spec: SpringSpec<T>): AnimationSpec<T> =
+    if (LocalMotionScale.current <= 0f) snap() else spec

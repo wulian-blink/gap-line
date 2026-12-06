@@ -26,6 +26,7 @@ public object CoreSpec {
         assessment()
         rawBasis()
         stats()
+        assignment()
         invariants()
         return failures.toList()
     }
@@ -174,7 +175,69 @@ public object CoreSpec {
         expectEq("最近提升", 21, Stats.recentImprovement(sheets))
     }
 
-    // ---------- 8. 不变量与防护 ----------
+    // ---------- 8. 再选科目赋分估算 ----------
+    private fun assignment() {
+        // 表结构与端点：五档端点由 GRADES 决定，TABLE 必须精确对齐（不靠四舍五入碰巧）
+        expectEq("赋分表长度", 101, AssignScore.TABLE.size)
+        expectEq("卷面0赋分", 30, AssignScore.TABLE[0])
+        expectEq("卷面100赋分", 100, AssignScore.TABLE[100])
+        expectEq("B档起点55", 71, AssignScore.TABLE[55])
+        expectEq("A档起点74", 83, AssignScore.TABLE[74])
+
+        // 手算抽样点（对不上就是档内线性公式写错了）
+        listOf(
+            10 to 36, 20 to 43, 30 to 53, 40 to 61, 50 to 68,
+            60 to 74, 70 to 80, 80 to 87, 90 to 93,
+        ).forEach { (raw, want) ->
+            expectEq("卷面 $raw 赋分", want, AssignScore.assign(raw))
+        }
+
+        // 单调性 + 平滑性：赋分是阶梯函数，只允许持平或 +1，不允许倒挂/跳档
+        var monotonic = true
+        var stepAtMostOne = true
+        for (i in 1..100) {
+            val delta = AssignScore.TABLE[i] - AssignScore.TABLE[i - 1]
+            if (delta < 0) monotonic = false
+            if (delta > 1) stepAtMostOne = false
+        }
+        expectEq("赋分单调不减", true, monotonic)
+        expectEq("相邻赋分最多 +1", true, stepAtMostOne)
+
+        // 覆盖：30..100 每个赋分都至少有一个卷面分能取到（否则会出现"赋分断层"）
+        expectEq("赋分 30..100 全覆盖", (30..100).toList(), AssignScore.TABLE.distinct().sorted())
+
+        // 反查自洽：assign(rawFor(a)) == a；rawFor(assign(raw)) <= raw（floor 语义）
+        var roundTrip = true
+        for (a in 30..100) {
+            if (AssignScore.assign(AssignScore.rawFor(a)) != a) roundTrip = false
+        }
+        expectEq("赋分反查可回环", true, roundTrip)
+        var floorAtMostRaw = true
+        for (raw in 0..100) {
+            if (AssignScore.rawFor(AssignScore.assign(raw)) > raw) floorAtMostRaw = false
+        }
+        expectEq("反查取最小卷面分", true, floorAtMostRaw)
+
+        // 越界不抛异常：按边界 clamp
+        expectEq("卷面 -10 按 0 算", 30, AssignScore.assign(-10))
+        expectEq("卷面 200 按 100 算", 100, AssignScore.assign(200))
+        expectEq("赋分 0 反向 clamp 到 30", 0, AssignScore.rawFor(0))
+        expectEq("赋分 999 反向 clamp 到 100", 100, AssignScore.rawFor(999))
+
+        // 每档首尾与 TABLE 对齐
+        AssignScore.GRADES.forEach { band ->
+            expectEq("${band.level}档卷面下界", band.assignedFrom, AssignScore.TABLE[band.rawFrom])
+            expectEq("${band.level}档卷面上界", band.assignedTo, AssignScore.TABLE[band.rawTo])
+        }
+        // 五档首尾相接覆盖 0..100，不重叠不留缝
+        val chained = AssignScore.GRADES.sortedBy { it.rawFrom }
+            .zipWithNext()
+            .all { (lower, higher) -> lower.rawTo + 1 == higher.rawFrom }
+        expectEq("五档卷面首尾相接", true, chained)
+        expectEq("档数", 5, AssignScore.GRADES.size)
+    }
+
+    // ---------- 9. 不变量与防护 ----------
     private fun invariants() {
         val sheet = DefaultScoreLines.sampleSheet()
         expectEq("六科齐全", 6, sheet.scores.size)
