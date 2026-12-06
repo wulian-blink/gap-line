@@ -28,8 +28,8 @@ android {
         applicationId = "com.gaokao.score.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.3.2"
     }
 
     signingConfigs {
