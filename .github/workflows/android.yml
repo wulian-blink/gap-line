@@ -94,6 +94,28 @@ jobs:
         with:
           files: release-assets/*.apk
           generate_release_notes: true
+          # 签名换过一次，旧包装新包会 INSTALL_FAILED_UPDATE_INCOMPATIBLE，
+          # 升级步骤必须写在 Release 正文里，否则用户会以为是包坏了。
+          body: |
+            ## 怎么装（先看这个）
+            
+            从 v0.2.0 起签名固定在仓库里，以后的新包可以直接覆盖安装。但**装过 0.1.0 旧包的手机必须先卸载**：
+            旧包是 CI 每次现生成 debug keystore 签的，签名不同，覆盖安装会 INSTALL_FAILED_UPDATE_INCOMPATIBLE。
+            
+            1. 打开旧版 App → 设置 → 数据备份 → 导出 zip（卸载会清掉本机成绩数据）
+            2. 卸载旧版
+            3. 安装下面的 `gaokao-score-release.apk`
+            4. 打开 App → 设置 → 导入 zip 恢复
+            
+            ## 这一版做了什么
+            
+            - **动效分层**（`ui/Motion.kt`）：页签切换改为淡入 + 6% 横向位移；进度条、总分差、差距色都做补间；
+              趋势折线从左到右"长"出来；列表增删用 `animateItem()`。关掉系统动画时时长自动归零。
+            - **不再重建页面**：切页签时滚动位置、录入草稿都保留（`SaveableStateHolder` + `rememberSaveable`）。
+            - **录入页不再整页重组**：状态收进 `EntryDraft`，读值点下沉到单个输入框，敲字只重组当前输入框。
+            - **保存成绩不再卡主线程**：小组件趋势位图渲染移出 Main（`Dispatchers.Default`）。
+            - **日常装机包换成 release**：`debuggable=false` 才会被 ART 做 AOT，且依赖解析到 Compose 的 release 变体
+              （没有 debug 变体那套运行时断言）。这是"动画卡"的头号原因，比调动画参数重要得多。
 
       - name: 上传测试报告
         if: always()
