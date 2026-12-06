@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Box
@@ -84,7 +83,10 @@ internal fun ValueWheel(
     val selectedIndex = remember(slots, selected) {
         slots.indexOfFirst { it.value == selected }.coerceAtLeast(0)
     }
-    val state = rememberLazyListState()
+    // 初始档位直接交给 LazyListState。以前是"先停在 0 档、下一帧再 scrollToItem(0)+scrollBy 过去"，
+    // 那会在首帧之后强制重排两次，而且第一帧看到的还是"—"、下一帧才跳成真分数。
+    // 现在第一次布局就落在正确的那一档（contentPadding 会把它顶到正中）。
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
     val position = remember(state) { derivedStateOf { centeredPosition(state) } }
 
     // programmatic：程序正在替用户滚（初始定位 / 外部改值），这段时间的滚动不算用户操作
@@ -114,19 +116,10 @@ internal fun ValueWheel(
         val rowHeight = minOf(maxHeight / VisibleRows.toFloat(), MaxRowHeight)
         val rowHeightPx = with(density) { rowHeight.toPx() }
 
-        // 初始定位：先回到最开头（第 0 档必在正中），再按行数滚过去。
-        // 用行高做 key：第一次组合时 maxHeight 可能是 0，量到真实高度后要重来一次。
-        // withFrameNanos 是必须的：LaunchedEffect 在布局之前就跑，这时候 scrollBy 会被
-        // 当成"列表还没量、位移 0"，位置就永远停在第一档。
-        LaunchedEffect(rowHeightPx) {
-            if (ready || rowHeightPx <= 0f) return@LaunchedEffect
+        // ready 只用来压住"第一次 position 上报"：初始档位不是用户操作，
+        // 不该触发一次触感、也不该当成一次 onSelect。等第一帧布局落定再打开。
+        LaunchedEffect(Unit) {
             withFrameNanos { }
-            programmatic.value = true
-            if (selectedIndex > 0) {
-                state.scrollToItem(0)
-                state.scrollBy(selectedIndex * rowHeightPx)
-            }
-            programmatic.value = false
             ready = true
         }
 
@@ -148,6 +141,8 @@ internal fun ValueWheel(
         }
 
         // 外部改值 -> 滚过去。用户正在自己滚的时候不抢（否则会抢手势）。
+        // 这里刻意不把 ready 当 key：ready 只用于压住首次上报，而首次的档位已经由
+        // LazyListState 的初始下标摆好，不需要再补滚一次；当 key 反而会多一次整轮重组。
         LaunchedEffect(selectedIndex, selected, rowHeightPx) {
             if (!ready) return@LaunchedEffect
             if (lastReported.value == selected) return@LaunchedEffect
