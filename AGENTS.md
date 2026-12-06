@@ -23,12 +23,14 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 
 `main` 是唯一长期分支，永远处于可部署状态；其余都是短期分支，合并后即删。
 
+`main` 已开分支保护（enforce_admins，对所有人都生效）：只能经 PR 合并、必须过 CI「单元测试 + 打包 APK」且分支要与 `main` 同步、禁止直推 / 强推 / 删除、只允许 squash（线性历史）、合并后远程分支自动删除。所以下面第 1～5 步不是建议而是唯一可行路径。
+
 1. **从 main 切分支**：`git fetch origin && git switch -c feat/简短描述 origin/main`
    （本机回退分支叫 `master` 且跟踪 `origin/main`；新分支一律从 `origin/main` 拉，别从本地 `master` 拉，免得落后）
 2. **在分支上开发**：改 `:core` 规则先改规则并补断言，跑 `tools/typecheck/run.sh` 验；提交信息带 `feat/fix/docs/ci/build` 前缀
 3. **推分支**：`git push -u origin feat/简短描述`（GitHub 会抖，失败重试几轮）
 4. **开 PR**：`gh pr create --fill`；PR 触发 CI（单测 + debug/release 打包），绿了再合
-5. **审查通过后合并**：`gh pr merge --squash --delete-branch`，然后 `git switch master && git pull --ff-only`
+5. **审查通过后合并**：CI 绿了 `gh pr merge --squash --delete-branch`（远程分支也会自动删），然后 `git switch master && git pull --ff-only`
 6. **合并即部署**：`main` 上每次合并都产出 APK artifact；要正式包再打 tag `vX.Y.Z` 发 Release
 
 不要 `git push origin master:main` 直推，不要在 `main` 上直接 commit；只有一个例外：纯本地不改仓库的探查（log/diff）不算改动，不需要 PR。
