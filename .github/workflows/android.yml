@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -49,7 +49,7 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
 
       - name: 配置 Gradle 缓存
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -70,7 +70,7 @@ jobs:
         run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: 上传 APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gaokao-score-apk
           path: |
@@ -94,7 +94,7 @@ jobs:
       # 得到可直接下载的公开链接：/releases/download/<tag>/gaokao-score-release.apk
       - name: 发布 Release（仅 tag 触发）
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*.apk
           generate_release_notes: true
@@ -121,7 +121,7 @@ jobs:
 
       - name: 上传测试报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: core-test-report
           path: |
@@ -132,7 +132,7 @@ jobs:
 
       - name: 上传编译日志（失败时排查用）
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-logs
           path: |
