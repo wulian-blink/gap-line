@@ -55,10 +55,15 @@
 - `:core` 用 JUnit 单测覆盖 → **在电脑上 `./gradlew test` 一键验证**，这是本机无法编译时唯一的质量保障。
 - 默认分数线种子数据以 JSON 资源内置，首次启动写入 DataStore，之后以用户数据为准。
 
-## ADR-6 · CI
+## ADR-6 · CI 与发布包
 
-- GitHub Actions：`./gradlew test` + `assembleDebug`，产出 APK artifact。
+- GitHub Actions：`./gradlew test` + `:app:assembleDebug` + `:app:assembleRelease`，两个 APK 都进 artifact。
 - 好处：电脑没配好环境也能先拿到能装的 APK；同时给本机"盲写"的代码提供第一道编译验证。
+- **签名固定**：`keystore/gaokao-release.jks` + `keystore.properties` 进仓库（个人自用、不上架，
+  密码公开是刻意取舍），debug 与 release 用同一签名。否则 CI runner 每次现生成的 debug keystore
+  签名都不同，新包覆盖安装必然 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装、丢数据。
+- **可安装基线是 release 包**：`debuggable=false` 才会被 ART 按 profile 做 AOT，且依赖会解析到
+  Compose 的 release 变体（去掉运行时断言）。debug 包只用来快速看日志，不该作为日常使用包。
 ## ADR-7 · 本机（手机）验证方案
 
 本机没有 aarch64 的 `aapt2`，**无法完整构建 APK**。但不能因此闭眼写代码，所以做了两层验证：
@@ -68,12 +73,43 @@
    `R` 用 `tools/typecheck/R.kt` 桩代替 aapt2 生成的版本。
 
 ```bash
-tools/typecheck/typecheck.sh     # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typecheck
+tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typecheck
 ```
 
-当前结果：**core 断言全过，app 0 error / 0 warning，产出 180 个 class**。
+> 用 `run.sh` 而不是直接调 `typecheck.sh`：它用 `flock` 把整次检查串行化。
+> 两个会话/成员同时跑会互相删掉 `$CACHE/out-*` 目录，得到假失败。
+
+当前结果：**core 断言全过，app 0 error / 0 warning**。
 
 这套检查**覆盖不到**的部分（只能由 GitHub Actions 或电脑上的真实构建发现）：
 - 资源引用是否正确（`@drawable/@string` 是否存在、XML 是否合法）—— aapt2 的活
 - `AndroidManifest.xml` 合并与校验
 - d8/dex、打包、签名
+- Gradle DSL 本身（`build.gradle.kts` 只由 CI 验证）
+
+## ADR-8 · 动效：分层、可关、不拖帧
+
+背景：用户反馈"动画卡"。排查后**不是某一段动画写得慢**（这个 App 原本几乎没有动画），而是三层问题叠在一起：
+
+1. **发布的只有 debug 包**（见 ADR-6）。`debuggable=true` 的进程不按 profile 做 AOT，
+   依赖解析到 Compose 的 debug 变体（带大量运行时断言）——同样的代码能掉到 30~40fps。
+   这是头号原因，也是为什么"只调动画参数"根本救不回来。
+2. **页签切换是硬切 + 整页重建**：`when(tab)` 让旧页一次性销毁、新页一次性组装，
+   掉一帧到两帧；滚动位置、录入草稿全部丢失，主观上就是"卡且跳"。
+3. **录入页每个按键整页重组**：`rawText[subject]` 在父作用域读，一个字符 = 6 个输入框 + 全部 Card 重新组合。
+
+决策：
+
+- **动效参数集中**在 `ui/Motion.kt`：三档时长（Fast 120 / Normal 200 / Slow 320）+ 两条缓动。
+  各页面只引用档位，不写魔法数字。
+- **尊重系统设置**：`LocalMotionScale` 读 `ANIMATOR_DURATION_SCALE`，用户关掉动画时时长归零（`tween(0)` 等价瞬切）。
+  Compose 自身不读这个系统开关，必须自己接。
+- **只给"状态变化"做动画，不给"装饰"做动画**：
+  页签 `AnimatedContent`（淡入 + 6% 横向位移，200ms）、进度条与总分差补间、差距色过渡、
+  趋势折线从左到右"长"出来（`Animatable` + `clipRect`）、列表 `animateItem()`（删除/新增）。
+  没有视差、没有无限循环动画——低端机上一旦有常驻动画，帧率就再也回不去。
+- **状态不重建**：`rememberSaveableStateHolder` 按页签保存 `rememberSaveable`（滚动位置、录入草稿），
+  切回来还是原样。
+- **重组范围最小化**：录入页改成"字段自己读、自己写"（`EntryDraft` + 子 Composable 内读 `SnapshotStateMap`），
+  打字只重组当前输入框；列表排序 `remember` 掉，不放进 `items()` 参数。
+- **主线程禁区**：位图、RemoteViews 组装一律不留在主线程（`WidgetUpdater.refreshAll` 走 `Dispatchers.Default`）。
