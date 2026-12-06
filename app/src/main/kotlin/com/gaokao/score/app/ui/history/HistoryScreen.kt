@@ -26,7 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material3.AlertDialog
@@ -78,7 +78,7 @@ internal enum class HistoryAction(
     val minSelection: Int,
 ) {
     DELETE("删除", Icons.Filled.Delete, 1),
-    COMPARE("对比", Icons.Filled.CompareArrows, 2),
+    COMPARE("对比", Icons.AutoMirrored.Filled.CompareArrows, 2),
     EXPORT("导出", Icons.Filled.IosShare, 1),
 }
 

@@ -27,6 +27,6 @@ tools/typecheck/typecheck.sh   # 手机/无 SDK 环境也能跑：core 规则断
 本仓库在手机上编写，**构建请在电脑上进行**（Android Studio / Gradle），仓库同时提供 GitHub Actions 工作流产出 APK。
 
 ```bash
-# 本地构建（电脑端，需 JDK 17 + Android SDK 34）
+# 本地构建（电脑端，需 JDK 21 + Android SDK Platform 37.1）
 ./gradlew :app:assembleDebug
 ```

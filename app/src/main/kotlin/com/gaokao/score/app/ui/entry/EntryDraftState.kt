@@ -316,7 +316,7 @@ internal class EntryDraftState private constructor(
                 val base = 5
                 val activeBase = base + rawCount + assignedCount
                 val linkedBase = activeBase + rawCount
-                fun at(index: Int): String = saved.getOrNull(index) as? String ?: ""
+                fun at(index: Int): String = saved.getOrNull(index) ?: ""
                 fun intAt(index: Int): Int? = at(index).takeIf { it.isNotBlank() }?.toIntOrNull()
 
                 // 版本对不上（例如升级后系统恢复了旧版本留下的 Bundle）：给一份空草稿，
