@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -303,12 +304,14 @@ private fun SubjectCard(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                // 相邻卡：缩小、变暗、轻微外移。都按绘制帧现算，滑动时不重组。
+                // 相邻卡缩小一点点。只动缩放，**不要动 alpha**：
+                // 一旦 alpha != 1，系统会把这一层渲染到离屏图层，硬件阴影
+                // （RenderNode 的 shadowElevation）在离屏图层里就不画了，
+                // 表现就是"一滑动，卡片的阴影就没了"。变暗交给卡内的遮罩层做。
                 val offset = pageIndex - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                 val distance = abs(offset).coerceAtMost(1f)
                 scaleX = 1f - distance * 0.06f
                 scaleY = scaleX
-                alpha = 1f - distance * 0.45f
             }
             .offset {
                 if (shake.value >= 1f) {
@@ -321,102 +324,118 @@ private fun SubjectCard(
         colors = CardDefaults.cardColors(containerColor = cardColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            // ---------- 卡头 ----------
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(subject.label, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "满分 ${subject.fullScore}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.weight(1f))
-                if (subject.hasAssigned) {
-                    LinkChip(linked = draft.linked, onClick = { draft.setLinked(!draft.linked) })
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                // ---------- 卡头 ----------
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(subject.label, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "满分 ${subject.fullScore}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (subject.hasAssigned) {
+                        LinkChip(linked = draft.linked, onClick = { draft.setLinked(!draft.linked) })
+                    }
                 }
-            }
 
-            // ---------- 滚轮 ----------
-            if (subject.hasAssigned) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
+                // ---------- 滚轮 ----------
+                if (subject.hasAssigned) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        WheelWithTap(
+                            slots = rawSlots(subject.fullScore),
+                            selected = raw,
+                            passive = linked && activeKind == FieldKind.ASSIGNED,
+                            fadeColor = cardColor,
+                            semanticsLabel = subject.label + " 卷面分",
+                            onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
+                            onTouch = { draft.activate(subject, FieldKind.RAW) },
+                            onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.RAW)) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight(0.35f)
+                                .align(Alignment.CenterVertically)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        )
+                        WheelWithTap(
+                            slots = assignedSlots(subject.fullScore),
+                            selected = assigned,
+                            passive = linked && activeKind == FieldKind.RAW,
+                            fadeColor = cardColor,
+                            semanticsLabel = subject.label + " 赋分",
+                            onSelect = { draft.setValue(FieldKey(subject, FieldKind.ASSIGNED), it) },
+                            onTouch = { draft.activate(subject, FieldKind.ASSIGNED) },
+                            onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.ASSIGNED)) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "卷面",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (linked) "赋分（估算）" else "赋分",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
                     WheelWithTap(
                         slots = rawSlots(subject.fullScore),
                         selected = raw,
-                        passive = linked && activeKind == FieldKind.ASSIGNED,
+                        passive = false,
                         fadeColor = cardColor,
                         semanticsLabel = subject.label + " 卷面分",
                         onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
                         onTouch = { draft.activate(subject, FieldKind.RAW) },
                         onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.RAW)) },
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight(0.35f)
-                            .align(Alignment.CenterVertically)
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    )
-                    WheelWithTap(
-                        slots = assignedSlots(subject.fullScore),
-                        selected = assigned,
-                        passive = linked && activeKind == FieldKind.RAW,
-                        fadeColor = cardColor,
-                        semanticsLabel = subject.label + " 赋分",
-                        onSelect = { draft.setValue(FieldKey(subject, FieldKind.ASSIGNED), it) },
-                        onTouch = { draft.activate(subject, FieldKind.ASSIGNED) },
-                        onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.ASSIGNED)) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxWidth()
+                            .weight(1f),
                     )
                 }
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "卷面",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = if (linked) "赋分（估算）" else "赋分",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            } else {
-                WheelWithTap(
-                    slots = rawSlots(subject.fullScore),
-                    selected = raw,
-                    passive = false,
-                    fadeColor = cardColor,
-                    semanticsLabel = subject.label + " 卷面分",
-                    onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
-                    onTouch = { draft.activate(subject, FieldKind.RAW) },
-                    onOpenKeypad = { onOpenKeypad(FieldKey(subject, FieldKind.RAW)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
+
+                // ---------- 底部：目标线差距 ----------
+                Spacer(Modifier.height(6.dp))
+                GapFooter(subject = subject, draft = draft, snapshot = snapshot)
             }
 
-            // ---------- 底部：目标线差距 ----------
-            Spacer(Modifier.height(6.dp))
-            GapFooter(subject = subject, draft = draft, snapshot = snapshot)
+            // 邻卡变淡：和卡片同色的半透明遮罩，覆盖在内容之上。
+            // 为什么不用层 alpha：见上面 graphicsLayer 的注释（会让阴影消失）。
+            // 这里在绘制阶段读 pager 位置，滑动时不会触发重组。
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawBehind {
+                        val offset = pageIndex -
+                            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        val dim = abs(offset).coerceAtMost(1f) * 0.45f
+                        if (dim > 0.001f) drawRect(color = cardColor, alpha = dim)
+                    },
+            )
         }
     }
 }
