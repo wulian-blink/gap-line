@@ -299,6 +299,9 @@ private fun SubjectCard(
 ) {
     val density = LocalDensity.current
     val cardColor = MaterialTheme.colorScheme.surface
+    // 档位表是纯数据但很长（卷面 0..150 + 赋分 30..100），没必要每次重组都重建一遍
+    val rawSlotList = remember(subject.fullScore) { rawSlots(subject.fullScore) }
+    val assignedSlotList = remember(subject.fullScore) { assignedSlots(subject.fullScore) }
     // 联动是**按科**的：这一科关掉不影响别的科目
     val linked = draft.isLinked(subject) && subject.hasAssigned
     val activeKind = draft.activeKind(subject)
@@ -369,7 +372,7 @@ private fun SubjectCard(
                             .weight(1f),
                     ) {
                         WheelWithTap(
-                            slots = rawSlots(subject.fullScore),
+                            slots = rawSlotList,
                             selected = raw,
                             passive = linked && activeKind == FieldKind.ASSIGNED,
                             fadeColor = cardColor,
@@ -389,7 +392,7 @@ private fun SubjectCard(
                                 .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                         )
                         WheelWithTap(
-                            slots = assignedSlots(subject.fullScore),
+                            slots = assignedSlotList,
                             selected = assigned,
                             passive = linked && activeKind == FieldKind.RAW,
                             fadeColor = cardColor,
@@ -420,7 +423,7 @@ private fun SubjectCard(
                     }
                 } else {
                     WheelWithTap(
-                        slots = rawSlots(subject.fullScore),
+                        slots = rawSlotList,
                         selected = raw,
                         passive = false,
                         fadeColor = cardColor,

@@ -2,6 +2,7 @@ package com.gaokao.score.app.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,7 +34,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +77,14 @@ private const val SaveDebounceMs = 600L
 private const val WidgetDebounceMs = 1500L
 
 /**
+ * 启动后多久把录入页预先组装进树里。
+ *
+ * 录入页一次组装（pager + 每卡两个滚轮，每个滚轮里还有 LazyColumn）比其它三页贵一个量级，
+ * 放在首帧之后、用户还在看「目标」页的时候做，第一次点「录入」才不卡。
+ */
+private const val EntryPrewarmDelayMs = 350L
+
+/**
  * 应用根组件：底部四个页签 + 数据订阅 + 录入草稿 + 自动保存。
  *
  * 录入草稿放在这一层而不是 EntryScreen 内部，原因有两个：
@@ -91,6 +105,8 @@ public fun AppRoot() {
 
     // 从历史打开一条"待补全"的记录时 +1：录入页据此滚到第一张缺的卡。
     var revealToken by remember { mutableIntStateOf(0) }
+    // 录入页是否已经常驻进树里（见下面的 EntryHost）。
+    var entryReady by rememberSaveable { mutableStateOf(false) }
     var widgetJob by remember { mutableStateOf<Job?>(null) }
 
     val snapshot = remember(data) { data?.let { ScoreService.build(it) } }
@@ -104,6 +120,15 @@ public fun AppRoot() {
         val today = LocalDate.now()
         draft.applyLinkedDefaults(loaded.linked)
         draft.seed(today, loaded.sheets.lastOrNull { it.date == today })
+    }
+
+    // 首帧画完之后再把录入页组装好（那时它还不可见）。
+    // 不这么做的话，第一次点「录入」仍然要现场组装，照样卡一下。
+    LaunchedEffect(current, entryReady) {
+        if (current == null || entryReady) return@LaunchedEffect
+        withFrameNanos { }
+        delay(EntryPrewarmDelayMs)
+        entryReady = true
     }
 
     // 小组件刷新：所有写入都走这里，避免"改完分数小组件还是旧的"。
@@ -211,6 +236,8 @@ public fun AppRoot() {
         }
         // 待补全的记录：让录入页滚到第一张缺的卡
         if (!sheet.isComplete) revealToken++
+        // 这条路径不经过 switchTab，得自己标记：否则之后切走会把常驻的录入页丢掉
+        entryReady = true
         tab = Tab.Entry.ordinal
     }
 
@@ -229,7 +256,11 @@ public fun AppRoot() {
     val motionScale = rememberSystemMotionScale()
 
     // 页签切换：半条现在会自动落库，不再拦着用户，直接切。
-    val switchTab: (Int) -> Unit = { target -> tab = target }
+    // 点到「录入」时顺手标记它已经进树（预热的兜底：用户启动后立刻点也不会白等）。
+    val switchTab: (Int) -> Unit = { target ->
+        if (target == Tab.Entry.ordinal) entryReady = true
+        tab = target
+    }
 
     CompositionLocalProvider(LocalMotionScale provides motionScale) {
         Scaffold(
@@ -269,63 +300,159 @@ public fun AppRoot() {
             // transitionSpec 不是 @Composable 上下文，时长要在外面取好
             val normalMs = motionDuration(Motion.Normal)
             val fastMs = motionDuration(Motion.Fast)
-            AnimatedContent(
-                targetState = Tab.entries[tab],
-                modifier = contentModifier,
-                transitionSpec = {
-                    // 往右的页签从右边进，往左的从左边进；位移只有屏宽的 6%，
-                    // 足以交代"换页了"，又不会让人等它滑完。
-                    val forward = targetState.ordinal > initialState.ordinal
-                    val enterOffset = { width: Int -> (width * 0.06f).toInt() * if (forward) 1 else -1 }
-                    val exitOffset = { width: Int -> (width * 0.04f).toInt() * if (forward) -1 else 1 }
-                    (
-                        fadeIn(tween(normalMs, easing = Motion.Standard)) +
-                            slideInHorizontally(
-                                animationSpec = tween(normalMs, easing = Motion.Standard),
-                                initialOffsetX = enterOffset,
+            Box(modifier = contentModifier) {
+                // 常驻的录入页放在最下面，两条理由：
+                // 1) 触摸：点击先落到最上层命中的节点。三页的根都是铺满的可滚动容器，
+                //    落点会被它们接住，只有卡缝那种"没人处理"的位置才会漏下来，
+                //    漏下来的由 EntryHost 里的 swallowPointerEvents 兜住；
+                // 2) 绘制：隐藏时 drawWithContent 直接不画，不需要靠上面盖一层来遮。
+                // 切到录入时 AnimatedContent 里只剩一个空占位，不会挡住它。
+                if (entryReady || tab == Tab.Entry.ordinal) {
+                    EntryHost(
+                        active = tab == Tab.Entry.ordinal,
+                        // 录入页左边是「目标/趋势」、右边是「设置」：从哪边进来就从哪边滑
+                        offsetSign = if (tab < Tab.Entry.ordinal) 1f else -1f,
+                    ) {
+                        screenStates.SaveableStateProvider(Tab.Entry.name) {
+                            EntryScreen(
+                                snapshot = current,
+                                draft = draft,
+                                revealToken = revealToken,
+                                onNewRecord = {
+                                    // 先收尾再清空：startNew 会把 revision 归零，
+                                    // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
+                                    // 同一天考了两次就按两次"+"，日期沿用当前选中的那天。
+                                    closeDraft()
+                                    draft.startNew(draft.dateIso)
+                                },
+                                onDateChange = changeDate,
+                                onLinkedChange = changeLinked,
+                                modifier = Modifier.fillMaxSize(),
                             )
-                        ).togetherWith(
-                        fadeOut(tween(fastMs)) +
-                            slideOutHorizontally(
-                                animationSpec = tween(normalMs, easing = Motion.Standard),
-                                targetOffsetX = exitOffset,
-                            ),
-                    ).using(SizeTransform(clip = false))
-                },
-                label = "tab",
-            ) { currentTab ->
-                screenStates.SaveableStateProvider(currentTab.name) {
-                    when (currentTab) {
-                        Tab.Home -> HomeScreen(
-                            snapshot = current,
-                            onAddRecord = { switchTab(Tab.Entry.ordinal) },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Tab.Trend -> HistoryScreen(
-                            snapshot = current,
-                            onOpenRecord = openRecord,
-                            onDeleteRecords = deleteRecords,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Tab.Entry -> EntryScreen(
-                            snapshot = current,
-                            draft = draft,
-                            revealToken = revealToken,
-                            onNewRecord = {
-                                // 先收尾再清空：startNew 会把 revision 归零，
-                                // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
-                                // 同一天考了两次就按两次"+"，日期沿用当前选中的那天。
-                                closeDraft()
-                                draft.startNew(draft.dateIso)
-                            },
-                            onDateChange = changeDate,
-                            onLinkedChange = changeLinked,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Tab.Settings -> SettingsScreen(snapshot = current, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = Tab.entries[tab],
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        // 往右的页签从右边进，往左的从左边进；位移只有屏宽的 6%，
+                        // 足以交代"换页了"，又不会让人等它滑完。
+                        val forward = targetState.ordinal > initialState.ordinal
+                        val enterOffset = { width: Int -> (width * 0.06f).toInt() * if (forward) 1 else -1 }
+                        val exitOffset = { width: Int -> (width * 0.04f).toInt() * if (forward) -1 else 1 }
+                        (
+                            fadeIn(tween(normalMs, easing = Motion.Standard)) +
+                                slideInHorizontally(
+                                    animationSpec = tween(normalMs, easing = Motion.Standard),
+                                    initialOffsetX = enterOffset,
+                                )
+                            ).togetherWith(
+                            fadeOut(tween(fastMs)) +
+                                slideOutHorizontally(
+                                    animationSpec = tween(normalMs, easing = Motion.Standard),
+                                    targetOffsetX = exitOffset,
+                                ),
+                        ).using(SizeTransform(clip = false))
+                    },
+                    label = "tab",
+                ) { currentTab ->
+                    if (currentTab == Tab.Entry) {
+                        // 录入页常驻在下面的 EntryHost 里，这里只留一个铺满的空占位：
+                        // 过渡的方向与尺寸要靠它和以前保持一致——0x0 的内容会让旧页
+                        // 在淡出时被 SizeTransform 挤到左上角。
+                        Box(Modifier.fillMaxSize())
+                    } else {
+                        screenStates.SaveableStateProvider(currentTab.name) {
+                            when (currentTab) {
+                                Tab.Home -> HomeScreen(
+                                    snapshot = current,
+                                    onAddRecord = { switchTab(Tab.Entry.ordinal) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Tab.Trend -> HistoryScreen(
+                                    snapshot = current,
+                                    onOpenRecord = openRecord,
+                                    onDeleteRecords = deleteRecords,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Tab.Settings -> SettingsScreen(
+                                    snapshot = current,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Tab.Entry -> Unit // 上面已经拦掉
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * 常驻页签的容器：只改 alpha 与横向位移，**不重建内容**。
+ *
+ * 为什么不用 AnimatedContent：它会把切走的页签销毁，切回来再组装一次。
+ * 录入页一次组装（pager + 每卡两个滚轮，每个滚轮里还嵌着 LazyColumn）比其它三页
+ * 贵一个量级，装配时间超过页签过渡的 200ms —— 等它装配完，动画早就播完了，
+ * 用户看到的就是"卡一下，然后页面直接出现"。这里内容一直在树上，
+ * 切回来只有绘制变化（alpha/位移在 graphicsLayer 里按帧现算，不触发重组或重排）。
+ *
+ * 它被放在 AnimatedContent **下面**：这样隐藏时不需要靠"吃掉触摸"来隔离，
+ * 上面那一页本来就挡住了它。
+ */
+@Composable
+private fun EntryHost(
+    active: Boolean,
+    offsetSign: Float,
+    content: @Composable () -> Unit,
+) {
+    val normalMs = motionDuration(Motion.Normal)
+    val fastMs = motionDuration(Motion.Fast)
+    // 进入走 Normal、退出走 Fast，和 AnimatedContent 里那两段时长一致
+    val alpha = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(if (active) normalMs else fastMs),
+        label = "entryAlpha",
+    )
+    val shift = animateFloatAsState(
+        targetValue = if (active) 0f else offsetSign * 0.06f,
+        animationSpec = tween(normalMs, easing = Motion.Standard),
+        label = "entryShift",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                this.alpha = alpha.value
+                translationX = shift.value * size.width
+            }
+            // 藏起来的时候整页不画：否则每帧都要合成一张全屏图层
+            .drawWithContent { if (alpha.value > 0.001f) drawContent() }
+            .swallowPointerEvents(swallow = !active),
+    ) {
+        content()
+    }
+}
+
+/**
+ * 藏起来的时候吃掉落在这一层上的所有触摸。
+ *
+ * 常驻的录入页虽然在下面，但上面那一页总有"没有处理器"的空白（比如卡片之间的缝），
+ * 那种位置的按下会一路落到它藏起来的滚轮上。这里在 Initial 阶段消费，
+ * 子级（滚轮、按钮、可滚动容器）看到的都是"已被消费"，不会响应。
+ *
+ * 注意修饰符**始终挂着**、只靠 key 切换行为：切页签时增删 pointerInput 会让
+ * 常驻页重新走一遍测量，那正是我们要避免的开销。
+ */
+private fun Modifier.swallowPointerEvents(swallow: Boolean): Modifier =
+    pointerInput(swallow) {
+        if (!swallow) return@pointerInput
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    }
