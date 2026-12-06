@@ -111,7 +111,13 @@ public fun AppRoot() {
         widgetJob?.cancel()
         widgetJob = scope.launch {
             delay(WidgetDebounceMs)
-            runCatching { WidgetUpdater.refreshAll(context) }
+            // 小组件只是附加展示：桌面没放组件、RemoteViews 组装失败都不该影响主流程，
+            // 所以这里显式吞掉异常（用 try 而不是 runCatching：后者会把 Result 当返回值丢掉）
+            try {
+                WidgetUpdater.refreshAll(context)
+            } catch (error: Throwable) {
+                // 忽略：小组件刷新是尽力而为
+            }
         }
     }
 

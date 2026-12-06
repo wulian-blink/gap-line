@@ -13,7 +13,7 @@
    即"小组件本来就是 Kotlin 的活"，选 Flutter 等于**两套语言、两套工具链**，而收益只有"跨平台"。
 2. 项目只有 Android 目标，跨平台收益为零。
 3. 包体积：Flutter release 带引擎 ~15–20MB；Kotlin + Compose ~5–7MB。
-4. 构建链：电脑上装 Android Studio 一套即可（JDK 17 + SDK 34）。Flutter 还要额外的 Dart/Flutter SDK 与版本对齐。
+4. 构建链：电脑上装 Android Studio 一套即可（JDK 21 + SDK 37.1）。Flutter 还要额外的 Dart/Flutter SDK 与版本对齐。
 5. 小组件图表需要"把趋势图画成图片"——原生侧直接用 `android.graphics.Canvas` 画 Bitmap，一行 `RemoteViews.setImageViewBitmap` 搞定。
 
 ## ADR-2 · 小组件实现：原生 RemoteViews + 预渲染 Bitmap（不用 Glance）
@@ -26,7 +26,7 @@
 
 ## ADR-3 · minSdk / targetSdk
 
-- **minSdk 26（Android 8.0）**、**targetSdk 34**、**compileSdk 34**。
+- **minSdk 26（Android 8.0）**、**targetSdk 36**、**compileSdk 37.1**（37.1 是依赖逼出来的，见 ADR-11）。
 - 提高 minSdk 对小组件**没有负面影响**，反而简化：
   - API 26 起：`java.time` 原生可用（不用 core library desugaring）、`requestPinAppWidget`（App 内"添加到桌面"按钮）、自适应图标、通知渠道。
   - API 31 起：`targetCellWidth/Height`、`description`、圆角小组件、系统小组件选择器改版。
@@ -140,3 +140,40 @@ tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaok
   宁可给空草稿也不按新布局读旧数据（否则日期/分数会错位）。
 - **历史页只有一个写入出口**：点击编辑、批量删除都回调给 AppRoot，由它统一 `persist`/`deleteSheets`
   并刷新小组件；删除正在编辑的那条会把草稿重置，避免下次自动保存把它"复活"。
+
+## ADR-11 · 依赖版本策略：只升稳定版，compileSdk 跟着依赖走
+
+背景：要"版本尽可能新"，但不能因为上游改动把 App 弄坏。本机不能完整构建，
+唯一验证是 CI 的完整打包，所以版本选择必须可解释、可复现。
+
+当前基线（2026-12）：AGP 9.5.3 / Gradle 9.9.3 / Kotlin 2.5.0 / Compose BOM 2026.12.00 /
+core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0。
+
+决策：
+
+- **只取稳定版**：目录里不出现 alpha/beta/rc/dev；新特性先用不上，稳定优先。
+- **compileSdk 是算出来的，不是挑的**：`compose-ui 1.13.x`、`core 1.19.x` 的 `aar-metadata` 写了
+  `minCompileSdk=37` + `minCompileMinorSdk=1`，所以是 `compileSdk = 37` + `compileSdkMinor = 1`
+  （对应 SDK 包 `platforms;android-37.1`）。升依赖后先看这个文件，再决定 compileSdk。
+- **targetSdk 只到 36**：targetSdk 高于 compileSdk 才有问题，反过来只是 lint 提醒；
+  37 的运行时行为变化还没经过验证，不为"数字好看"付代价。
+- **Kotlin 版本是三处联动**：编译器 / `kotlin-compose-compiler-plugin` /
+  `kotlin-serialization-compiler-plugin` 必须是同一个版本，否则 compose 编译插件对不上。
+- **AGP 9 起 Kotlin 是内置的（built-in Kotlin）**：`:app` 里**不能再应用**
+  `org.jetbrains.kotlin.android`（AGP 9.0 会直接报 "no longer required" 并失败）。
+  KGP 版本改由已声明的 Kotlin 编译器插件（compose / serialization，都写同一个 `kotlin` 版本）
+  带进来；AGP 9.0~9.5 的默认/最低 KGP 是 2.2.10，声明更高版本即生效。
+  另外 `jvmTarget` 默认等于 `android.compileOptions.targetCompatibility`，不必再手写；
+  `:core` 是纯 JVM 模块，继续用 `org.jetbrains.kotlin.jvm`，不受影响。
+- **targetSdk 35+ 强制边到边**：`MainActivity` 显式 `enableEdgeToEdge()`，内容留白交给
+  `Scaffold` 的 `contentWindowInsets`，底部 `NavigationBar` 自己吃 `navigationBars`；
+  不再写 `window.statusBarColor` / `navigationBarColor`（API 35 起废弃且不生效），
+  `Theme` 里只留"状态栏图标明暗跟随深浅色"。
+- **本机类型检查跟着升**（`tools/typecheck`）：AAR 清单与 `libs.versions.toml` 对齐，
+  `android.jar` 文件名带平台版本、Kotlin 编译器/插件缓存名带 Kotlin 版本——
+  复用旧 jar 会报"module was compiled with an incompatible version of Kotlin"这种假失败。
+- **新增传递依赖要补进类型检查**：例如 `activity 1.13` 的 `ComponentActivity` 实现了
+  `NavigationEventDispatcherOwner`，清单里缺 `navigationevent-android` 就会报
+  "cannot access ... which is a supertype"。
+
+代价：升级后 CI 只能证明"能编译能打包"，**边到边布局这类运行时效果仍要装机看一眼**。
