@@ -46,6 +46,7 @@ import com.gaokao.score.app.ui.history.HistoryScreen
 import com.gaokao.score.app.ui.home.HomeScreen
 import com.gaokao.score.app.ui.settings.SettingsScreen
 import com.gaokao.score.app.widget.WidgetUpdater
+import com.gaokao.score.core.ScoreSheet
 import java.time.LocalDate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -99,29 +100,35 @@ public fun AppRoot() {
         draft.seed(today, loaded.sheets.lastOrNull { it.date == today })
     }
 
+    // 落库 + 小组件刷新的唯一路径：自动保存和"+"的收尾都走这里，避免两套写入口。
+    val persist: suspend (ScoreSheet) -> Unit = { sheet ->
+        val dto = sheet.toDto()
+        repository.update { existing ->
+            val found = existing.sheets.any { it.id == dto.id }
+            existing.copy(
+                sheets = if (found) {
+                    existing.sheets.map { if (it.id == dto.id) dto else it }
+                } else {
+                    existing.sheets + dto
+                },
+            )
+        }
+        widgetJob?.cancel()
+        widgetJob = scope.launch {
+            delay(WidgetDebounceMs)
+            runCatching { WidgetUpdater.refreshAll(context) }
+        }
+    }
+
     // 自动保存：不读 draft.revision 参与组合（否则每滚一格就整页重组），用 snapshotFlow 旁听。
+    // 注意 revision 必须是快照状态，否则这里只会收到一次初值、被 drop(1) 丢掉，保存体一次都不跑。
     LaunchedEffect(repository) {
         snapshotFlow { draft.revision }
             .drop(1)
             .collectLatest {
                 delay(SaveDebounceMs)
                 val sheet = draft.toSheet() ?: return@collectLatest
-                val dto = sheet.toDto()
-                repository.update { existing ->
-                    val found = existing.sheets.any { it.id == dto.id }
-                    existing.copy(
-                        sheets = if (found) {
-                            existing.sheets.map { if (it.id == dto.id) dto else it }
-                        } else {
-                            existing.sheets + dto
-                        },
-                    )
-                }
-                widgetJob?.cancel()
-                widgetJob = scope.launch {
-                    delay(WidgetDebounceMs)
-                    runCatching { WidgetUpdater.refreshAll(context) }
-                }
+                persist(sheet)
             }
     }
 
@@ -226,7 +233,13 @@ public fun AppRoot() {
                             snapshot = current,
                             draft = draft,
                             focusMissingToken = focusMissingToken,
-                            onNewRecord = { draft.startNew(LocalDate.now()) },
+                            onNewRecord = {
+                                // 先收尾再清空：startNew 会把 revision 归零，
+                                // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
+                                val finished = draft.toSheet()
+                                draft.startNew(LocalDate.now())
+                                if (finished != null) scope.launch { persist(finished) }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Tab.Settings -> SettingsScreen(snapshot = current, modifier = Modifier.fillMaxSize())

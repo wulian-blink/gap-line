@@ -1,5 +1,6 @@
 package com.gaokao.score.app.ui.entry
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.gaokao.score.core.AssignScore
 import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Subject
@@ -34,6 +35,7 @@ public object EntryStateSpec {
         completion()
         newRecord()
         seed()
+        observability()
         slots()
         return failures.toList()
     }
@@ -155,6 +157,56 @@ public object EntryStateSpec {
         dirty.setValue(rawKey(Subject.CHINESE), 12)
         dirty.seed(today, existing)
         expectEq("播种-不覆盖用户输入", 12, dirty.rawOf(Subject.CHINESE))
+    }
+
+    /**
+     * 回归断言：草稿里"界面看得见"的字段必须是快照状态（mutableStateOf），不能是普通 var。
+     *
+     * 踩过的坑：dateIso / linked / revision 曾经是普通 var，于是
+     * - setDate() 只改了内存，录入页左上角"考试日期"不重组，用户看到的还是旧日期；
+     * - AppRoot 里 snapshotFlow { draft.revision } 一次都不再发射，自动保存彻底不跑。
+     * 普通 var 的写入不会产生快照变更，所以"把写入放进可变快照、apply 之后数一数
+     * 观察者收到了几个改动对象"就能把这类错误钉死（纯 JVM，不需要 Compose 运行时环境）。
+     */
+    private fun observability() {
+        val changed = mutableSetOf<Any>()
+        val handle = Snapshot.registerApplyObserver { objects, _ -> changed.addAll(objects) }
+        // 写入放进一个可变快照再 apply：普通 var 不会留下任何"改动对象"，
+        // 快照状态一定会被记下来，所以这个计数就是"它到底是不是状态"的判据。
+        fun write(block: () -> Unit): Int {
+            changed.clear()
+            Snapshot.withMutableSnapshot(block)
+            return changed.size
+        }
+        try {
+            val draft = EntryDraftState.empty(LocalDate.of(2026, 12, 6))
+            // 空稿的 values 是 SnapshotStateMap：先确认判据本身是有效的
+            expect("可观察-判据有效", write { draft.setValue(rawKey(Subject.CHINESE), 90) } > 0)
+
+            // 改日期：dateIso 自己 + revision（防抖信号）两个都要进快照，所以计数应该是 2
+            val dateChanges = write { draft.setDate("2026-12-07") }
+            expectEq("可观察-改日期生效", "2026-12-07", draft.dateIso)
+            expect("可观察-改日期进快照", dateChanges > 0) { "changed=<$dateChanges>" }
+            expect("可观察-改日期带 revision", dateChanges >= 2) { "changed=<$dateChanges>" }
+
+            val linkChanges = write { draft.setLinked(false) }
+            expectEq("可观察-切联动生效", false, draft.linked)
+            expect("可观察-切联动进快照", linkChanges > 0) { "changed=<$linkChanges>" }
+            expect("可观察-切联动带 revision", linkChanges >= 2) { "changed=<$linkChanges>" }
+
+            val before = draft.revision
+            write { draft.setValue(rawKey(Subject.CHINESE), 80) }
+            expectEq("可观察-revision 递增", before + 1, draft.revision)
+
+            // 新记录：id 换掉、日期回今天（id 也必须是状态，否则将来任何读 id 的地方都会拿到旧值）
+            val oldId = draft.id
+            val newChanges = write { draft.startNew(LocalDate.of(2026, 12, 8)) }
+            expect("可观察-新记录换 id", draft.id != oldId)
+            expectEq("可观察-新记录日期回今天", LocalDate.of(2026, 12, 8), LocalDate.parse(draft.dateIso))
+            expect("可观察-新记录带 revision", newChanges >= 2) { "changed=<$newChanges>" }
+        } finally {
+            handle.dispose()
+        }
     }
 
     private fun slots() {
