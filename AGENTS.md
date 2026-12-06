@@ -35,6 +35,16 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 
 不要 `git push origin master:main` 直推，不要在 `main` 上直接 commit；只有一个例外：纯本地不改仓库的探查（log/diff）不算改动，不需要 PR。
 
+## 发版流程（"要装机才知道修没修好"的改动）
+1. `versionCode` +1、`versionName` 与将来的 tag 对齐（例：0.3.3 ↔ `v0.3.3`）。
+2. 走正常 GitHub Flow 合并到 `main`（CI 绿）。
+3. 在 `main` 上打 tag：`git tag -a vX.Y.Z -m "..." && git push origin refs/tags/vX.Y.Z`，
+   CI 自动建 Release 并挂 `gaokao-score-release.apk` 直链。
+4. 主动把 release APK 下到手机下载目录（用 `ghdl`，GitHub 单连接会被限速）：
+   `ghdl -d /sdcard/Download/DSH-Go -o gaokao-score-vX.Y.Z.apk <Release 里 release.apk 的直链>`
+5. Release 正文里的"改了什么"由自动生成的提交列表 + PR 说明承担，不要在 workflow 里写死当次清单
+   （下次打 tag 会原样带出去，变成过期说明）。
+
 ## 约定
 - 提交信息用 `feat/fix/docs/ci/build` 前缀
 - 新增 `R.xxx` 引用时同步 `tools/typecheck/R.kt` 的桩，否则本地类型检查会报未解析
