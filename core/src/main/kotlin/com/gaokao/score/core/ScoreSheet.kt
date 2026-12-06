@@ -5,34 +5,44 @@ import java.time.LocalDate
 /**
  * 单科成绩。化/地两套分数都保存：[raw] 为卷面分，[assigned] 为赋分（可空）。
  * 其余科目 [assigned] 恒为 null。
+ *
+ * 两个字段都允许为空，但**不能同时为空**：联动关掉时用户可以只拨赋分那一侧，
+ * 这时就是"卷面没填"。用 null 而不是 0 表示"没填"，因为 0 分是真实成绩。
+ * 这类科目会让整条记录变成"半条"（[ScoreSheet.isComplete] 为 false），
+ * 半条不参与总分/趋势/目标线比较。
  */
 public data class SubjectScore(
     public val subject: Subject,
-    public val raw: Int,
+    public val raw: Int? = null,
     public val assigned: Int? = null,
 ) {
     init {
-        require(raw in 0..subject.fullScore) {
-            "${subject.label} 原始分 ${raw} 超出 0..${subject.fullScore}"
-        }
-        if (assigned != null) {
-            require(subject.hasAssigned) { "${subject.label} 不支持赋分" }
-            require(assigned in 0..subject.fullScore) {
-                "${subject.label} 赋分 ${assigned} 超出 0..${subject.fullScore}"
+        raw?.let {
+            require(it in 0..subject.fullScore) {
+                "${subject.label} 原始分 $it 超出 0..${subject.fullScore}"
             }
+        }
+        assigned?.let {
+            require(subject.hasAssigned) { "${subject.label} 不支持赋分" }
+            require(it in 0..subject.fullScore) {
+                "${subject.label} 赋分 $it 超出 0..${subject.fullScore}"
+            }
+        }
+        require(raw != null || assigned != null) {
+            "${subject.label} 卷面分与赋分不能都为空"
         }
     }
 
-    /** 按口径取值：赋分口径下若无赋分则回退原始分。 */
+    /** 按口径取值：赋分口径下若无赋分则回退原始分；两者都没有按 0 计（半条不参与比较）。 */
     public fun value(basis: ScoreBasis): Int = when (basis) {
-        ScoreBasis.RAW -> raw
-        ScoreBasis.ASSIGNED -> assigned ?: raw
+        ScoreBasis.RAW -> raw ?: 0
+        ScoreBasis.ASSIGNED -> assigned ?: raw ?: 0
     }
 
     /** 该口径下是否真的有这一项分数（赋分视角下，物理/语数英没有独立的赋分）。 */
     public fun hasValue(basis: ScoreBasis): Boolean = when (basis) {
-        ScoreBasis.RAW -> true
-        ScoreBasis.ASSIGNED -> if (subject.hasAssigned) assigned != null else true
+        ScoreBasis.RAW -> raw != null
+        ScoreBasis.ASSIGNED -> if (subject.hasAssigned) assigned != null else raw != null
     }
 }
 
@@ -45,17 +55,32 @@ public data class ScoreSheet(
     public val scores: Map<Subject, SubjectScore>,
     public val note: String = "",
 ) {
+    /**
+     * 六科卷面分都填了才算一条完整记录。
+     *
+     * 半条（录到一半就换日期、或者只填了赋分没填卷面）会照常落库——不然用户切走
+     * 就等于丢分数——但它不参与总分、趋势、涨跌、连续天数和目标线比较，
+     * 在趋势页单独归到"待补全"。
+     */
+    public val isComplete: Boolean
+        get() = Subject.ORDER.all { scores[it]?.raw != null }
+
+    /** 已填了几科卷面分（半条记录用来显示"已填 3/6 科"）。 */
+    public val filledCount: Int
+        get() = Subject.ORDER.count { scores[it]?.raw != null }
+
     /** 按口径合成总分。缺失科目按 0 计，保证结果确定。 */
     public fun total(basis: ScoreBasis): Int =
         Subject.ORDER.sumOf { subject -> scores[subject]?.value(basis) ?: 0 }
 
     public fun scoreOf(subject: Subject): SubjectScore? = scores[subject]
 
-    /** 化/地赋分与原始分的差（赋分虚高量），无赋分返回 null。 */
+    /** 化/地赋分与原始分的差（赋分虚高量），任一缺失返回 null。 */
     public fun assignedInflation(subject: Subject): Int? {
         val s = scores[subject] ?: return null
         val a = s.assigned ?: return null
-        return a - s.raw
+        val r = s.raw ?: return null
+        return a - r
     }
 
     public companion object {

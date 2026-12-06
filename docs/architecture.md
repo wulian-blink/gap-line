@@ -113,3 +113,30 @@ tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaok
 - **重组范围最小化**：录入页改成"字段自己读、自己写"（`EntryDraft` + 子 Composable 内读 `SnapshotStateMap`），
   打字只重组当前输入框；列表排序 `remember` 掉，不放进 `items()` 参数。
 - **主线程禁区**：位图、RemoteViews 组装一律不留在主线程（`WidgetUpdater.refreshAll` 走 `Dispatchers.Default`）。
+
+## ADR-9 · 录入草稿的状态机（半条记录 / 按科联动 / 换日期）
+
+背景：取消"保存"按钮后，草稿承担了"这条记录写没写过、写的是哪一条、还差什么"的全部判断。
+后来暴露出三个结构性缺陷（详见 requirements 决定 #8/#9）：联动是全局开关且一开就批量重算、
+换日期只改 `dateIso` 而自动保存按 id 覆盖（整条记录被"搬"到新日期）、历史记录无法回到录入页。
+
+决策：
+
+- **草稿只描述"当前这一条"**：`id` + `dateIso` + 六科值 + 各科联动 + 主动方 + `persisted`。
+  `persisted` 表示"这条 id 是否已在库里"，用来区分"新记录"和"载入的记录"，
+  并决定"用户把值全清空"时要不要删掉库里的空壳。
+- **换日期由 AppRoot 编排**（草稿自己不碰仓库）：
+  `toSheet()` 取旧 id + 旧日期 → `switchDate(iso)` 换新 id 并清空 → 目标日期已有记录就 `loadSheet()` →
+  显式 `persist(旧 sheet)`。走"先收尾再换稿"，因为换 id 会让 600ms 防抖的自动保存被
+  `collectLatest` 取消，不显式收尾就丢数据（「+」原来就是这么处理的，现在三处共用 `closeDraft()`）。
+- **联动按科存 `SnapshotStateMap<Subject, Boolean>`**，开关本身不碰任何数值；
+  推导只发生在 `setValue()` 里，且只影响**被拨的那一科**的另一侧。
+  持久化在 `SettingsDto.linked`（缺省=联动，老数据无需迁移）。
+- **"半条"是一等数据**：`SubjectScore.raw` 与 `SheetDto.raw` 都可空（两者都空表示这科没填，
+  不构造 `SubjectScore`），`ScoreSheet.isComplete` 判六科卷面是否齐全。
+  过滤集中在两处：`core` 的 `Stats`（趋势/涨跌/连续天数）与 `ScoreService`（`latest`/`assessment`），
+  界面只消费已经过滤好的 `Snapshot`，避免每个页面各写一遍"半条要不要算"。
+- **Bundle 恢复带版本前缀**（`EntryDraftState.Saver` 的 `SAVER_VERSION`）：布局变了就放弃旧 Bundle，
+  宁可给空草稿也不按新布局读旧数据（否则日期/分数会错位）。
+- **历史页只有一个写入出口**：点击编辑、批量删除都回调给 AppRoot，由它统一 `persist`/`deleteSheets`
+  并刷新小组件；删除正在编辑的那条会把草稿重置，避免下次自动保存把它"复活"。

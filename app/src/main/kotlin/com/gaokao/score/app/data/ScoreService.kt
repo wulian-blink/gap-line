@@ -6,6 +6,7 @@ import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.ScoreLine
 import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Stats
+import com.gaokao.score.core.Subject
 import java.time.LocalDate
 
 /** 把持久化数据转成界面/小组件直接可用的视图模型。 */
@@ -16,8 +17,19 @@ public object ScoreService {
         val data: AppData,
         val lines: List<ScoreLine>,
         val basis: ScoreBasis,
+        /**
+         * 全部记录，按日期升序；同一天保持录入顺序（先记的在前）。
+         * 需要"新→旧"时用 [asReversed]，不要再 sortedByDescending——那样同一天的两条会颠倒。
+         */
         val sheets: List<ScoreSheet>,
+        /** 六科都填了的完整记录，升序。 */
+        val complete: List<ScoreSheet>,
+        /** 没填满的"待补全"记录，新→旧。 */
+        val incomplete: List<ScoreSheet>,
+        /** 最后一条完整记录。半条不参与目标线/差距，否则会显示一个假的"总分"。 */
         val latest: ScoreSheet?,
+        /** 每科联动开关（用户偏好，不是记录数据）。 */
+        val linked: Map<Subject, Boolean>,
         val assessment: Assessment?,
         val trend: List<Stats.TrendPoint>,
         val streak: Int,
@@ -31,8 +43,11 @@ public object ScoreService {
     public fun build(data: AppData, today: LocalDate = LocalDate.now()): Snapshot {
         val lines = data.lines.toLines()
         val basis = basisFromKey(data.settings.basis)
+        // sortedBy 是稳定排序：同一天的多条记录保持"先记的在前"
         val sheets = data.sheets.mapNotNull { it.toDomain() }.sortedBy { it.date }
-        val latest = sheets.lastOrNull()
+        val complete = sheets.filter { it.isComplete }
+        val incomplete = sheets.filterNot { it.isComplete }.asReversed()
+        val latest = complete.lastOrNull()
         val examDate = runCatching { LocalDate.parse(data.settings.examDate) }
             .getOrDefault(LocalDate.of(today.year + 1, 6, 7))
         return Snapshot(
@@ -40,7 +55,10 @@ public object ScoreService {
             lines = lines,
             basis = basis,
             sheets = sheets,
+            complete = complete,
+            incomplete = incomplete,
             latest = latest,
+            linked = data.settings.linked.toLinked(),
             assessment = latest?.let { ScoreEngine.assess(it, lines, basis) },
             trend = Stats.trend(sheets, lines, basis),
             streak = Stats.streakDays(sheets, today),

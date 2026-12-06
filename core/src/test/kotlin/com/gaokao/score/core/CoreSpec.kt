@@ -26,6 +26,7 @@ public object CoreSpec {
         assessment()
         rawBasis()
         stats()
+        partialSheets()
         assignment()
         invariants()
         return failures.toList()
@@ -175,7 +176,50 @@ public object CoreSpec {
         expectEq("最近提升", 21, Stats.recentImprovement(sheets))
     }
 
-    // ---------- 8. 再选科目赋分估算 ----------
+    // ---------- 8. 半条记录（卷面没填满 / 只有赋分） ----------
+    private fun partialSheets() {
+        val today = LocalDate.of(2027, 3, 10)
+        val half = ScoreSheet(
+            id = "half",
+            date = today,
+            scores = mapOf(
+                Subject.CHINESE to SubjectScore(Subject.CHINESE, 100),
+                // 只填了赋分没填卷面（联动关掉时可能出现）
+                Subject.CHEMISTRY to SubjectScore(Subject.CHEMISTRY, null, 87),
+            ),
+        )
+        expectEq("半条-未完成", false, half.isComplete)
+        expectEq("半条-已填 1 科", 1, half.filledCount)
+        expectEq("完整-完成", true, DefaultScoreLines.sampleSheet().isComplete)
+        expectEq("完整-已填 6 科", 6, DefaultScoreLines.sampleSheet().filledCount)
+        expectEq("半条-只有赋分取赋分", 87, half.scoreOf(Subject.CHEMISTRY)?.value(ScoreBasis.ASSIGNED))
+        expectEq("半条-只有赋分卷面按 0", 0, half.scoreOf(Subject.CHEMISTRY)?.value(ScoreBasis.RAW))
+        expectEq("半条-卷面口径无值", false, half.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.RAW))
+        expectEq("半条-赋分口径有值", true, half.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.ASSIGNED))
+        expectEq("半条-算不出赋分虚高", null, half.assignedInflation(Subject.CHEMISTRY))
+
+        // 半条不进趋势 / 不计涨跌 / 不打卡
+        val full1 = ScoreSheet.of(
+            "f1", today.minusDays(1),
+            Subject.ORDER.associateWith { 90 },
+            mapOf(Subject.CHEMISTRY to 90, Subject.GEOGRAPHY to 90),
+        )
+        val full2 = ScoreSheet.of(
+            "f2", today.minusDays(3),
+            Subject.ORDER.associateWith { 80 },
+            mapOf(Subject.CHEMISTRY to 80, Subject.GEOGRAPHY to 80),
+        )
+        val mixed = listOf(full2, half, full1)
+        expectEq("半条-趋势跳过", 2, Stats.trend(mixed, DefaultScoreLines.ALL).size)
+        expectEq("半条-趋势末点", 540, Stats.trend(mixed, DefaultScoreLines.ALL).last().total)
+        // f1(540) - f2(480) = 60；半条不参与，否则会算出 90 - 100 之类的假数
+        expectEq("半条-涨跌跳过", 60, Stats.recentImprovement(mixed))
+        // 只有 f1 是"昨天"，今天（半条）不算打卡；f2 隔了一天，不能把连续天数续成 2
+        expectEq("半条-不计连续天数", 1, Stats.streakDays(mixed, today))
+        expectEq("半条-空列表连续天数", 0, Stats.streakDays(listOf(half), today))
+    }
+
+    // ---------- 9. 再选科目赋分估算 ----------
     private fun assignment() {
         // 表结构与端点：五档端点由 GRADES 决定，TABLE 必须精确对齐（不靠四舍五入碰巧）
         expectEq("赋分表长度", 101, AssignScore.TABLE.size)
@@ -237,7 +281,7 @@ public object CoreSpec {
         expectEq("档数", 5, AssignScore.GRADES.size)
     }
 
-    // ---------- 9. 不变量与防护 ----------
+    // ---------- 10. 不变量与防护 ----------
     private fun invariants() {
         val sheet = DefaultScoreLines.sampleSheet()
         expectEq("六科齐全", 6, sheet.scores.size)
@@ -259,6 +303,14 @@ public object CoreSpec {
             threw = true
         }
         expectEq("非再选科目禁止赋分", true, threw)
+
+        threw = false
+        try {
+            SubjectScore(Subject.CHINESE)
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("卷面赋分都空被拒绝", true, threw)
 
         threw = false
         try {

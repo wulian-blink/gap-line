@@ -40,6 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.data.toDto
+import com.gaokao.score.app.data.toLinked
+import com.gaokao.score.app.data.toLinkedDto
 import com.gaokao.score.app.ui.entry.EntryDraftState
 import com.gaokao.score.app.ui.entry.EntryScreen
 import com.gaokao.score.app.ui.history.HistoryScreen
@@ -71,7 +73,7 @@ private const val WidgetDebounceMs = 1500L
  * 应用根组件：底部四个页签 + 数据订阅 + 录入草稿 + 自动保存。
  *
  * 录入草稿放在这一层而不是 EntryScreen 内部，原因有两个：
- * 1. 底部导航要拦"还没填完就切页"——它必须先能看见草稿；
+ * 1. 自动保存、换日期、删除记录都要碰仓库，只有一个写入入口才不会互相打架；
  * 2. 换页签时草稿不能丢——rememberSaveable 挂在根上，切走切回、旋屏、进程被回收都还在。
  */
 @Composable
@@ -82,25 +84,37 @@ public fun AppRoot() {
     val scope = rememberCoroutineScope()
 
     var tab by rememberSaveable { mutableIntStateOf(Tab.Home.ordinal) }
-    val draft = rememberSaveable(saver = EntryDraftState.Saver) { EntryDraftState.empty(LocalDate.now()) }
+    val draft = rememberSaveable(saver = EntryDraftState.Saver) {
+        EntryDraftState.empty(LocalDate.now())
+    }
 
-    // 点了别的页签但录入没填完：先把用户送回缺的那张卡，再记住他想去哪个页签
-    var pendingTab by remember { mutableIntStateOf(-1) }
-    var focusMissingToken by remember { mutableIntStateOf(0) }
+    // 从历史打开一条"待补全"的记录时 +1：录入页据此滚到第一张缺的卡。
+    var revealToken by remember { mutableIntStateOf(0) }
     var widgetJob by remember { mutableStateOf<Job?>(null) }
 
     val snapshot = remember(data) { data?.let { ScoreService.build(it) } }
     val current = snapshot
 
-    // 首次拿到数据时播种：今天已经有记录就续写它，否则留空。
+    // 首次拿到数据时播种：今天已经有记录（包括没填完的半条）就续写它，否则留空。
+    // 联动开关是用户偏好，只在这次播种前从设置灌进去；从 Bundle 恢复的草稿自带开关，不覆盖。
     LaunchedEffect(current) {
         val loaded = current ?: return@LaunchedEffect
         if (draft.seeded) return@LaunchedEffect
         val today = LocalDate.now()
+        draft.applyLinkedDefaults(loaded.linked)
         draft.seed(today, loaded.sheets.lastOrNull { it.date == today })
     }
 
-    // 落库 + 小组件刷新的唯一路径：自动保存和"+"的收尾都走这里，避免两套写入口。
+    // 小组件刷新：所有写入都走这里，避免"改完分数小组件还是旧的"。
+    val refreshWidget: () -> Unit = {
+        widgetJob?.cancel()
+        widgetJob = scope.launch {
+            delay(WidgetDebounceMs)
+            runCatching { WidgetUpdater.refreshAll(context) }
+        }
+    }
+
+    // 落库的唯一路径：自动保存、换日期收尾、打开历史前收尾、「+」收尾都走这里。
     val persist: suspend (ScoreSheet) -> Unit = { sheet ->
         val dto = sheet.toDto()
         repository.update { existing ->
@@ -113,10 +127,19 @@ public fun AppRoot() {
                 },
             )
         }
-        widgetJob?.cancel()
-        widgetJob = scope.launch {
-            delay(WidgetDebounceMs)
-            runCatching { WidgetUpdater.refreshAll(context) }
+        // 只有"草稿现在代表的就是刚存的那条"才算已落库；换日期收尾存的是旧 id，不算。
+        if (draft.id == sheet.id && draft.dateIso == sheet.date.toString()) {
+            draft.markPersisted()
+        }
+        refreshWidget()
+    }
+
+    val deleteSheets: suspend (Set<String>) -> Unit = { ids ->
+        if (ids.isNotEmpty()) {
+            repository.update { existing ->
+                existing.copy(sheets = existing.sheets.filterNot { it.id in ids })
+            }
+            refreshWidget()
         }
     }
 
@@ -127,36 +150,85 @@ public fun AppRoot() {
             .drop(1)
             .collectLatest {
                 delay(SaveDebounceMs)
-                val sheet = draft.toSheet() ?: return@collectLatest
-                persist(sheet)
+                val sheet = draft.toSheet()
+                if (sheet != null) {
+                    persist(sheet)
+                } else if (draft.persisted) {
+                    // 用户把一条已落库的记录全清空了：库里那条空壳也删掉，
+                    // 否则历史里会留一条"待补全 0/6"的空记录。
+                    deleteSheets(setOf(draft.id))
+                    draft.markCleared()
+                }
             }
+    }
+
+    /**
+     * 收尾当前稿：有值就存（半条也存），被用户清空过（persisted 但没值）就把库里那条空壳删掉。
+     *
+     * 为什么必须有这一步：换日期 / 开新记录 / 打开历史记录都会让草稿换 id，
+     * 而自动保存是靠 revision 防抖的——换 id 会把在途的保存取消掉，
+     * 不在这里显式收尾就会丢数据（改版前「+」就是这么处理的，现在扩展到三处）。
+     */
+    val closeDraft: () -> Unit = {
+        val finished = draft.toSheet()
+        if (finished != null) {
+            scope.launch { persist(finished) }
+        } else if (draft.persisted) {
+            val staleId = draft.id
+            scope.launch { deleteSheets(setOf(staleId)) }
+            draft.markCleared()
+        }
+    }
+
+    // 换日期：先把当前稿（可能是半条）存到旧日期，再换一条新记录；
+    // 目标日期已经有记录就直接载入它继续编辑（同一天多次考试用右上角"+"）。
+    val changeDate: (String) -> Unit = { iso ->
+        if (iso != draft.dateIso) {
+            closeDraft()
+            draft.switchDate(iso)
+            val existing = current?.sheets?.lastOrNull { it.date.toString() == iso }
+            if (existing != null) draft.loadSheet(existing)
+        }
+    }
+
+    // 联动开关按科写进设置（用户偏好，不随记录走）
+    val changeLinked: (com.gaokao.score.core.Subject, Boolean) -> Unit = { subject, value ->
+        draft.setLinked(subject, value)
+        scope.launch {
+            repository.update { existing ->
+                val merged = existing.settings.linked.toLinked() + (subject to value)
+                existing.copy(settings = existing.settings.copy(linked = merged.toLinkedDto()))
+            }
+        }
+    }
+
+    // 历史页点一条记录：先收尾当前稿，再把它载入草稿并切到录入页。
+    val openRecord: (ScoreSheet) -> Unit = { sheet ->
+        if (sheet.id != draft.id) {
+            closeDraft()
+            draft.loadSheet(sheet)
+        }
+        // 待补全的记录：让录入页滚到第一张缺的卡
+        if (!sheet.isComplete) revealToken++
+        tab = Tab.Entry.ordinal
+    }
+
+    // 历史页批量删除；如果删掉的正是当前在编辑的那条，草稿要重置，否则下次自动保存会把它"复活"。
+    val deleteRecords: (Set<String>) -> Unit = { ids ->
+        if (ids.isNotEmpty()) {
+            scope.launch {
+                deleteSheets(ids)
+                if (draft.id in ids) draft.startNew(LocalDate.now().toString())
+            }
+        }
     }
 
     // 每个页签自己的 rememberSaveable 状态（滚动位置等）都留在这里，切走再切回来不会丢。
     val screenStates = rememberSaveableStateHolder()
     val motionScale = rememberSystemMotionScale()
 
-    // 页签切换的唯一入口：录入没填完时，第一次点只是"提醒"，同一个按钮点第二次才真的切。
-    val switchTab: (Int) -> Unit = { target ->
-        if (target != tab) {
-            val blocked = draft.hasAnyValue() && !draft.isComplete()
-            when {
-                !blocked -> {
-                    pendingTab = -1
-                    tab = target
-                }
-                pendingTab == target -> {
-                    pendingTab = -1
-                    tab = target
-                }
-                else -> {
-                    pendingTab = target
-                    tab = Tab.Entry.ordinal
-                    focusMissingToken++
-                }
-            }
-        }
-    }
+    // 页签切换：半条现在会自动落库，不再拦着用户，直接切。
+    val switchTab: (Int) -> Unit = { target -> tab = target }
 
     CompositionLocalProvider(LocalMotionScale provides motionScale) {
         Scaffold(
@@ -228,18 +300,25 @@ public fun AppRoot() {
                             onAddRecord = { switchTab(Tab.Entry.ordinal) },
                             modifier = Modifier.fillMaxSize(),
                         )
-                        Tab.Trend -> HistoryScreen(snapshot = current, modifier = Modifier.fillMaxSize())
+                        Tab.Trend -> HistoryScreen(
+                            snapshot = current,
+                            onOpenRecord = openRecord,
+                            onDeleteRecords = deleteRecords,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         Tab.Entry -> EntryScreen(
                             snapshot = current,
                             draft = draft,
-                            focusMissingToken = focusMissingToken,
+                            revealToken = revealToken,
                             onNewRecord = {
                                 // 先收尾再清空：startNew 会把 revision 归零，
                                 // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
-                                val finished = draft.toSheet()
-                                draft.startNew(LocalDate.now())
-                                if (finished != null) scope.launch { persist(finished) }
+                                // 同一天考了两次就按两次"+"，日期沿用当前选中的那天。
+                                closeDraft()
+                                draft.startNew(draft.dateIso)
                             },
+                            onDateChange = changeDate,
+                            onLinkedChange = changeLinked,
                             modifier = Modifier.fillMaxSize(),
                         )
                         Tab.Settings -> SettingsScreen(snapshot = current, modifier = Modifier.fillMaxSize())

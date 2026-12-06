@@ -27,6 +27,8 @@ public fun SheetDto.toDomain(): ScoreSheet? {
     val date = runCatching { LocalDate.parse(date) }.getOrNull() ?: return null
     val map = scores.mapNotNull { dto ->
         val subject = subjectOrNull(dto.subject) ?: return@mapNotNull null
+        // 卷面、赋分都空 = 这一科没填，不是"0 分"，不要塞进记录里
+        if (dto.raw == null && dto.assigned == null) return@mapNotNull null
         runCatching { SubjectScore(subject, dto.raw, dto.assigned) }.getOrNull()
     }.associateBy { it.subject }
     return ScoreSheet(id = id, date = date, scores = map, note = note)
@@ -61,6 +63,15 @@ public fun ScoreBasis.toKey(): String = name
 
 public fun basisFromKey(key: String): ScoreBasis =
     runCatching { ScoreBasis.valueOf(key) }.getOrDefault(ScoreBasis.ASSIGNED)
+
+/** 设置里的联动开关：键是科目名，缺省视为联动（老数据没有这个字段）。 */
+public fun Map<String, Boolean>.toLinked(): Map<Subject, Boolean> =
+    Subject.ORDER.associateWith { subject -> this[subject.name] ?: true }
+
+/** 反向：写回设置时把六科都写全，读的时候不用再猜缺省值。 */
+public fun Map<Subject, Boolean>.toLinkedDto(): Map<String, Boolean> =
+    Subject.ORDER.associateWith { subject -> this[subject] ?: true }
+        .mapKeys { (subject, _) -> subject.name }
 
 public fun defaultData(): AppData = AppData(
     schemaVersion = SCHEMA_VERSION,
