@@ -35,8 +35,8 @@ android {
         // 只到 36：37 是预览级行为，先不让系统按它改我们的窗口/输入行为。
         // 35+ 起系统强制边到边，MainActivity 已显式 enableEdgeToEdge()，Insets 由 Scaffold 负责。
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 7
+        versionName = "0.3.4"
     }
 
     signingConfigs {
