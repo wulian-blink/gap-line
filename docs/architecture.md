@@ -141,6 +141,37 @@ tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaok
 - **历史页只有一个写入出口**：点击编辑、批量删除都回调给 AppRoot，由它统一 `persist`/`deleteSheets`
   并刷新小组件；删除正在编辑的那条会把草稿重置，避免下次自动保存把它"复活"。
 
+## ADR-10 · 页签切换：录入页常驻，其余三页走 AnimatedContent
+
+背景：用户反馈"从其它页签切到录入会卡一下，过渡动画也不播；反过来切出去正常，其它页签互相切也正常"。
+
+原因：`AnimatedContent` 会把切走的页签销毁、切回来重新组装一次（`rememberSaveableStateHolder`
+只保状态，不保组合）。录入页是四个页签里唯一的重页面——`HorizontalPager`（26dp peek 让左右邻页
+也真的可见，于是同时组装 2~3 张卡）+ 每张卡两个 `ValueWheel`（每个又是一个 `BoxWithConstraints`
+包着 `LazyColumn`，即测量期子组合）+ 每行一个带 `rotationX` 的 3D 图层。
+Compose 的 `tween` 按帧时间戳推进，不是按帧数：点页签那一帧要同时完成这整棵树的组装、测量、布局，
+耗时超过过渡的 200ms 后，第一张真正画出来的帧已经是终态——于是"卡一下"和"动画不播"是同一件事。
+其余三页首帧只有几十个节点，1~2 帧就完成，所以看不出来。
+
+决策：
+
+- **录入页不参与销毁/重建**：`EntryHost` 把它常驻在树上，切页签只改 `graphicsLayer` 的
+  `alpha` / `translationX`（按帧现算，不触发重组或重排），时长仍取 `Motion.Fast/Normal`。
+- **它被放在 `AnimatedContent` 下面**，而不是压在上面：压在别的页签上会吃掉触摸
+  （点击先落到最上层命中的节点）。放在下面时，三页铺满的可滚动容器自然挡住它；
+  只有"卡缝"这类没人处理的位置会漏下来，由 `swallowPointerEvents` 在 Initial 阶段消费兜住。
+- **切到录入时 `AnimatedContent` 里只留一个铺满的空占位**：过渡方向和 `SizeTransform`
+  依赖内容尺寸，给 0x0 会让旧页在淡出时被挤到左上角。
+- **首帧之后预热**（`EntryPrewarmDelayMs`）：数据到位、首帧画完再把它组装进树（此时不可见），
+  这样第一次点「录入」也不卡；`switchTab` / `openRecord` 两条路径都会兜底置位。
+- **滚轮初始档位交给 `rememberLazyListState(initialFirstVisibleItemIndex = …)`**：
+  原来的"先停在 0 档、下一帧再 `scrollToItem(0)+scrollBy`"会在首帧后强制重排两次，
+  而且第一帧看到的还是"—"、下一帧才跳成真分数。
+- **档位表 `remember` 掉**：`rawSlots/assignedSlots` 每次组合都重建 150+ 个 `WheelSlot`，没必要。
+
+不这么做时唯一可行的替代是砍掉录入页的成本（去掉 pager 的 peek、去掉滚轮的 3D 层、
+把 `BoxWithConstraints` 换成常量行高）——那是改视觉与手感，不是修 bug，暂不做。
+
 ## ADR-11 · 依赖版本策略：只升稳定版，compileSdk 跟着依赖走
 
 背景：要"版本尽可能新"，但不能因为上游改动把 App 弄坏。本机不能完整构建，
