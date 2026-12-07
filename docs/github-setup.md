@@ -28,7 +28,7 @@ git push -u origin master
 
 `.github/workflows/android.yml` 在每次 push / PR / 手动触发时跑：
 
-1. JDK 17 + Android SDK + Gradle 缓存
+1. JDK 21 + Android SDK（platform 37.1 / build-tools 37.0.0）+ Gradle 缓存
 2. `./gradlew :core:test` —— 规则引擎的 75 条断言（目标线进阶、色阶阈值、双口径、统计）
 3. `./gradlew :app:assembleDebug` —— 真正编译 Compose UI 与小组件
 4. 上传 `gaokao-score-debug` artifact（含 APK，保留 30 天）
@@ -44,7 +44,7 @@ git push -u origin master
 | 现象 | 原因 / 处理 |
 |---|---|
 | `SDK location not found` | CI 上不会出现（setup-android 会设 ANDROID_HOME）；本地构建才需要 `local.properties` |
-| `Unsupported class file major version` | JDK 版本不对，必须是 17 |
+| `Unsupported class file major version` | JDK 版本不对，必须是 21（AGP 9 的要求） |
 | Compose 编译报 `@Composable invocations can only happen from...` | 少了 `compose.compiler` 插件（已在 build.gradle.kts 配好） |
 | `R.id.xxx` unresolved | 布局里 id 拼错，看 `res/layout/widget_score.xml` |
 | 构建卡在依赖下载 | 国内网络问题，CI 在 GitHub 机房，不受影响 |
@@ -52,9 +52,10 @@ git push -u origin master
 ## 6. 本地（电脑）构建
 
 ```bash
-# 需要 JDK 17 + Android SDK 34
+# 需要 JDK 21 + Android SDK Platform 37.1
 ./gradlew :core:test
 ./gradlew :app:assembleDebug
 ```
 
-Android Studio 直接"Open"这个目录即可（Gradle 版本已用 wrapper 锁定在 8.7）。
+Android Studio 直接"Open"这个目录即可（Gradle 版本已用 wrapper 锁定在 9.9.3，
+首次打开会自己下 SDK 37.1 与 build-tools 37.0.0）。

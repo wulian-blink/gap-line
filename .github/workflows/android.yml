@@ -23,13 +23,13 @@ jobs:
 
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: 安装 JDK 17
-        uses: actions/setup-java@v4
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # GitHub 的 ubuntu runner 自带 Android SDK，但平台版本不一定齐；
       # 直接用 sdkmanager 装需要的组件（不要用 setup-android@v3，它内部会执行
@@ -43,11 +43,13 @@ jobs:
           fi
           echo "sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null
+          # compileSdk 37.1 对应 platforms;android-37.1（Android 16 起有"次版本"SDK，
+          # AGP 的 compileSdkMinor 就是选它的）
+          "$SDKMANAGER" "platforms;android-37.1" "build-tools;37.0.0" "platform-tools" > /dev/null
           echo "ANDROID_HOME=$ANDROID_HOME"
 
       - name: 配置 Gradle 缓存
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -68,7 +70,7 @@ jobs:
         run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: 上传 APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gaokao-score-apk
           path: |
@@ -92,7 +94,7 @@ jobs:
       # 得到可直接下载的公开链接：/releases/download/<tag>/gaokao-score-release.apk
       - name: 发布 Release（仅 tag 触发）
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*.apk
           generate_release_notes: true
@@ -119,7 +121,7 @@ jobs:
 
       - name: 上传测试报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: core-test-report
           path: |
@@ -130,7 +132,7 @@ jobs:
 
       - name: 上传编译日志（失败时排查用）
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-logs
           path: |

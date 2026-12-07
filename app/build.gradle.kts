@@ -1,8 +1,10 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    // AGP 9 起 Kotlin 编译内置，不要再应用 kotlin-android（会报插件冲突）；
+    // KGP 版本由下面这两个 Kotlin 编译器插件声明（都指向同一个 kotlin 版本）
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.compiler)
 }
@@ -22,12 +24,17 @@ val hasKeystore: Boolean =
 
 android {
     namespace = "com.gaokao.score.app"
-    compileSdk = 34
+    // compose-ui 1.13 / core 1.19 的 aar-metadata 要求 minCompileSdk=37、minCompileMinorSdk=1，
+    // 所以这里是 37.1（对应 SDK 包 platforms;android-37.1），低了 AGP 会直接拒绝构建。
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.gaokao.score.app"
         minSdk = 26
-        targetSdk = 34
+        // 只到 36：37 是预览级行为，先不让系统按它改我们的窗口/输入行为。
+        // 35+ 起系统强制边到边，MainActivity 已显式 enableEdgeToEdge()，Insets 由 Scaffold 负责。
+        targetSdk = 36
         versionCode = 6
         versionName = "0.3.3"
     }
@@ -68,16 +75,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
     }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+}
+
+// Kotlin 2.2 起 `kotlinOptions` 已移除，改在 kotlin 扩展里配编译选项
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 

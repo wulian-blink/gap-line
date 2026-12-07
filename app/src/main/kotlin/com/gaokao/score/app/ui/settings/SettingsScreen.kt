@@ -258,8 +258,10 @@ public fun SettingsScreen(
                     onClick = {
                         scope.launch {
                             repository.replaceAll(pending)
-                            runCatching {
+                            try {
                                 com.gaokao.score.app.widget.WidgetUpdater.refreshAll(context)
+                            } catch (error: Throwable) {
+                                // 忽略：小组件刷新是尽力而为，导入本身已经成功
                             }
                             message = "已导入：成绩 ${pending.sheets.size} 条"
                             pendingImport = null
