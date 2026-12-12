@@ -1,6 +1,7 @@
 package com.gaokao.score.app.ui.settings
 
-import android.app.DatePickerDialog
+import android.content.Context
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,17 +13,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,10 +50,17 @@ import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.data.basisFromKey
 import com.gaokao.score.app.data.toKey
 import com.gaokao.score.core.ScoreBasis
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.launch
 
-/** 设置页：展示口径、高考日期、分数线管理、数据导入导出。 */
+/** 一天的毫秒数：DatePicker 用"UTC 零点的毫秒"表示某一天。 */
+private const val MillisPerDay = 86_400_000L
+
+/** 设置页：展示口径、外观、高考日期、分数线管理、数据导入导出。 */
+// M3 的 DatePicker 到 material3 1.5 仍是实验 API；系统那套不跟主题色，所以选它。
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 public fun SettingsScreen(
     snapshot: ScoreService.Snapshot,
@@ -55,6 +71,7 @@ public fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var showLines by remember { mutableStateOf(false) }
+    var showExamDatePicker by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
 
@@ -134,31 +151,51 @@ public fun SettingsScreen(
             }
         }
 
+        // 外观
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("外观", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                val settings = snapshot.data.settings
+                val canDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                SettingSwitchRow(
+                    title = "跟随壁纸取色",
+                    subtitle = if (canDynamic) {
+                        "从系统壁纸生成整套配色（Material You）。关掉则固定用品牌绿。"
+                    } else {
+                        "需要 Android 12 及以上系统。"
+                    },
+                    checked = settings.dynamicColor && canDynamic,
+                    enabled = canDynamic,
+                    onCheckedChange = { value ->
+                        scope.launch {
+                            repository.update { data ->
+                                data.copy(settings = data.settings.copy(dynamicColor = value))
+                            }
+                        }
+                    },
+                )
+                SettingSwitchRow(
+                    title = "纯黑背景",
+                    subtitle = "深色模式下页面用纯黑，OLED 省电、夜里不刺眼；卡片仍比背景亮一档。",
+                    checked = settings.pureBlack,
+                    onCheckedChange = { value ->
+                        scope.launch {
+                            repository.update { data ->
+                                data.copy(settings = data.settings.copy(pureBlack = value))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
         // 高考日期
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text("高考日期", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val current = runCatching { LocalDate.parse(snapshot.data.settings.examDate) }
-                            .getOrDefault(LocalDate.of(LocalDate.now().year + 1, 6, 7))
-                        DatePickerDialog(
-                            context,
-                            { _, year, month, day ->
-                                val picked = LocalDate.of(year, month + 1, day)
-                                scope.launch {
-                                    repository.update { data ->
-                                        data.copy(settings = data.settings.copy(examDate = picked.toString()))
-                                    }
-                                }
-                            },
-                            current.year,
-                            current.monthValue - 1,
-                            current.dayOfMonth,
-                        ).show()
-                    },
-                ) {
+                OutlinedButton(onClick = { showExamDatePicker = true }) {
                     Text("${snapshot.examDate}（点击修改）")
                 }
                 Spacer(Modifier.height(4.dp))
@@ -234,11 +271,50 @@ public fun SettingsScreen(
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier.padding(top = 8.dp),
         )
+        // 版本号从 PackageManager 读，不写死：写死的那个永远比 gradle 里的 versionName 落后。
+        val version = remember(context) { versionName(context) }
         Text(
-            "高考记分 0.1.0 · 广东 3+1+2 物理类 · 总分 750\n数据仅保存在本机，不联网、不上传。",
+            "高考记分 " + version + " · 广东 3+1+2 物理类 · 总分 750\n数据仅保存在本机，不联网、不上传。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+
+    // 高考日期选择：M3 的 DatePickerDialog（系统那套不跟主题色）。
+    if (showExamDatePicker) {
+        val examDate = runCatching { LocalDate.parse(snapshot.data.settings.examDate) }
+            .getOrDefault(LocalDate.of(LocalDate.now().year + 1, 6, 7))
+        val pickerState = rememberDatePickerState(
+            // DatePicker 内部用 UTC 零点毫秒表示"哪一天"，这里也必须按 UTC 换算，否则差一天。
+            initialSelectedDateMillis = examDate.toEpochDay() * MillisPerDay,
+        )
+        DatePickerDialog(
+            onDismissRequest = { showExamDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            scope.launch {
+                                repository.update { data ->
+                                    data.copy(
+                                        settings = data.settings.copy(examDate = picked.toString()),
+                                    )
+                                }
+                            }
+                        }
+                        showExamDatePicker = false
+                    },
+                ) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExamDatePicker = false }) { Text("取消") }
+            },
+        ) {
+            DatePicker(state = pickerState)
+        }
     }
 
     // 导入确认
@@ -275,6 +351,68 @@ public fun SettingsScreen(
         )
     }
 }
+
+/**
+ * 一行开关。
+ *
+ * 勾选状态在滑块里画一个 ✓（M3 的 thumbContent）：这是 PiliPlus 的做法，
+ * 好处是"开/关"不只能靠颜色区分，色弱用户也看得出来。
+ */
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            thumbContent = if (checked) {
+                {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                    )
+                }
+            } else {
+                null
+            },
+        )
+    }
+}
+
+/** 读 App 自己的版本名（getPackageInfo 的 Int 重载在 API 33 起废弃，这里按需降级）。 */
+@Suppress("DEPRECATION")
+private fun versionName(context: Context): String =
+    runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    }.getOrNull() ?: "—"
 
 /** 可点击的"进入"箭头（避免引入额外的图标按钮语义）。 */
 @Composable

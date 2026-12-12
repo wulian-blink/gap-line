@@ -1,6 +1,5 @@
 package com.gaokao.score.app.ui.entry
 
-import android.app.DatePickerDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -35,11 +34,17 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,10 +59,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -65,19 +73,26 @@ import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.Motion
 import com.gaokao.score.app.ui.components.formatDelta
-import com.gaokao.score.app.ui.components.gapColor
 import com.gaokao.score.app.ui.motionDuration
+import com.gaokao.score.app.ui.tap
+import com.gaokao.score.app.ui.tick
+import com.gaokao.score.app.ui.theme.gapColor
 import com.gaokao.score.core.AssignScore
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.Subject
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/** 一天的毫秒数：DatePicker 用"UTC 零点的毫秒"表示某一天。 */
+private const val MillisPerDay = 86_400_000L
 
 /** 相邻卡露边的宽度：让用户知道"还能往左滑"。 */
 private val PagePeek = 26.dp
@@ -95,6 +110,9 @@ private val PageGap = 12.dp
  * - 换日期：要先拿旧 id 把当前稿落库，再换新记录（[onDateChange]）；
  * - 联动开关：要写进设置里（用户偏好，[onLinkedChange]）。
  */
+// M3 的 DatePicker 到 material3 1.5 仍是实验 API，但它是唯一能跟主题走的日期选择器；
+// 系统那套 DatePickerDialog 不跟主题色，也没有 M3 的进场动画。
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EntryScreen(
     snapshot: ScoreService.Snapshot,
@@ -105,9 +123,9 @@ internal fun EntryScreen(
     onLinkedChange: (Subject, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { Subject.ORDER.size })
+    var showDatePicker by remember { mutableStateOf(false) }
     var keypadTarget by remember { mutableStateOf<FieldKey?>(null) }
     var shakeSubject by remember { mutableStateOf<Subject?>(null) }
     var shakeToken by remember { mutableIntStateOf(0) }
@@ -155,13 +173,9 @@ internal fun EntryScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .pointerInput(Unit) { detectTapGestures { onNewRecord() } },
-                    contentAlignment = Alignment.Center,
-                ) {
+                // 用 IconButton 而不是自己接 pointerInput：自带涟漪、无障碍点击语义
+                // 和最小 48dp 的触摸区，TalkBack 也能"点"到它。
+                IconButton(onClick = onNewRecord) {
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = "新增一条记录",
@@ -178,18 +192,7 @@ internal fun EntryScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedButton(
-                    onClick = {
-                        DatePickerDialog(
-                            context,
-                            { _, year, month, day ->
-                                // 不直接改 dateIso：先让 AppRoot 把当前稿存到旧日期，再换新记录
-                                onDateChange(LocalDate.of(year, month + 1, day).toString())
-                            },
-                            date.year,
-                            date.monthValue - 1,
-                            date.dayOfMonth,
-                        ).show()
-                    },
+                    onClick = { showDatePicker = true },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 ) {
                     Text("考试日期：${draft.dateIso}", style = MaterialTheme.typography.bodyMedium)
@@ -249,6 +252,36 @@ internal fun EntryScreen(
             )
         }
 
+        // ---------- 日期选择（M3） ----------
+        if (showDatePicker) {
+            val pickerState = rememberDatePickerState(
+                // 换算按 UTC：DatePicker 内部就是 UTC 零点毫秒，用本地时区会差一天。
+                initialSelectedDateMillis = date.toEpochDay() * MillisPerDay,
+            )
+            DatePickerDialog(
+                onDismissRequest = { showDatePicker = false },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pickerState.selectedDateMillis?.let { millis ->
+                                val picked = Instant.ofEpochMilli(millis)
+                                    .atZone(ZoneOffset.UTC)
+                                    .toLocalDate()
+                                // 不直接改 dateIso：先让 AppRoot 把当前稿存到旧日期，再换新记录
+                                onDateChange(picked.toString())
+                            }
+                            showDatePicker = false
+                        },
+                    ) { Text("确定") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDatePicker = false }) { Text("取消") }
+                },
+            ) {
+                DatePicker(state = pickerState)
+            }
+        }
+
         // ---------- 自绘数字键盘 ----------
         val target = keypadTarget
         AnimatedVisibility(
@@ -298,7 +331,7 @@ private fun SubjectCard(
     onLinkedChange: (Subject, Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
-    val cardColor = MaterialTheme.colorScheme.surface
+    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     // 档位表是纯数据但很长（卷面 0..150 + 赋分 30..100），没必要每次重组都重建一遍
     val rawSlotList = remember(subject.fullScore) { rawSlots(subject.fullScore) }
     val assignedSlotList = remember(subject.fullScore) { assignedSlots(subject.fullScore) }
@@ -338,9 +371,11 @@ private fun SubjectCard(
                     IntOffset((sin(shake.value * PI.toFloat() * 6f) * amplitude).roundToInt(), 0)
                 }
             },
-        shape = RoundedCornerShape(26.dp),
+        // 圆角与底色都走主题：extraLarge = 28dp，卡片底色是比页面亮一档的 surfaceContainerLow。
+        // 不给阴影：M3 Expressive 用色阶分层，阴影在浅色下会把卡片边缘糊掉。
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = cardColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -472,10 +507,21 @@ private fun WheelWithTap(
     onOpenKeypad: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = LocalHapticFeedback.current
     Box(
-        modifier = modifier.pointerInput(semanticsLabel) {
-            detectTapGestures { onOpenKeypad() }
-        },
+        modifier = modifier
+            // 点一下滚轮弹数字键盘：这个动作没有可见控件，必须显式给无障碍语义，
+            // 否则 TalkBack 只会读"数学 卷面分"而点不动。
+            .semantics {
+                role = Role.Button
+                onClick(label = "用键盘输入") { onOpenKeypad(); true }
+            }
+            .pointerInput(semanticsLabel) {
+                detectTapGestures {
+                    haptics.tap()
+                    onOpenKeypad()
+                }
+            },
     ) {
         ValueWheel(
             slots = slots,
@@ -552,16 +598,22 @@ private fun GapFooter(
 
 @Composable
 private fun LinkChip(linked: Boolean, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    // Surface(onClick) 而不是自己接 pointerInput：带涟漪、带 Role.Button 语义、
+    // 自动有最小触摸区，TalkBack 也能激活。
     Surface(
-        shape = RoundedCornerShape(50),
+        onClick = {
+            haptics.tap()
+            onClick()
+        },
+        shape = CircleShape,
         color = if (linked) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            MaterialTheme.colorScheme.surfaceContainerHighest
         },
         modifier = Modifier
             .height(30.dp)
-            .pointerInput(linked) { detectTapGestures { onClick() } }
             .semantics {
                 contentDescription = if (linked) "关闭卷面与赋分联动" else "开启卷面与赋分联动"
             },

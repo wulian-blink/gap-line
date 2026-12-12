@@ -94,7 +94,10 @@ AARS=(
   "androidx/datastore/datastore-preferences-android/1.3.0/datastore-preferences-android-1.3.0.aar"
   "androidx/datastore/datastore-android/1.3.0/datastore-android-1.3.0.aar"
   "androidx/datastore/datastore-core-android/1.3.0/datastore-core-android-1.3.0.aar"
-  "androidx/savedstate/savedstate/1.5.0/savedstate-1.5.0.aar"
+  # savedstate 1.5 是 KMP 工程：根坐标的 aar 里**没有 classes.jar**（只有 manifest 和
+  # license），真正带 class 的是 -android 变体。以前写的是根坐标，等于什么都没解出来，
+  # 只是恰好复用了上一版依赖残留的 savedstate-1.2.1.jar 才"看起来能过"。
+  "androidx/savedstate/savedstate-android/1.5.0/savedstate-android-1.5.0.aar"
   # activity 1.13 的 ComponentActivity 实现了 NavigationEventDispatcherOwner，
   # 少了这个 AAR 会报"cannot access androidx.navigationevent.*"
   "androidx/navigationevent/navigationevent-android/1.2.0/navigationevent-android-1.2.0.aar"
@@ -158,12 +161,46 @@ PY
 STDLIB_JAR="$CACHE/kotlin-stdlib-$KOTLIN_VERSION.jar"
 COROUTINES_JAR="$CACHE/kotlinx-coroutines-core-jvm-$COROUTINES_VERSION.jar"
 COMPILER_CP="$CACHE/kotlin-compiler-$KOTLIN_VERSION.jar:$STDLIB_JAR:$COROUTINES_JAR:$CACHE/kotlin-reflect-$KOTLIN_VERSION.jar:$CACHE/kotlin-script-runtime-$KOTLIN_VERSION.jar:$CACHE/trove4j.jar:$CACHE/annotations.jar"
-LIBS_CP="$ANDROID_JAR:$STDLIB_JAR:$COROUTINES_JAR:$(ls "$CACHE"/libs/*.jar | tr '\n' ':')"
-LIBS_CP="${LIBS_CP%:}"
+
+# ---------- 6. classpath 只由「本轮清单」拼，不用 ls 通配 ----------
+# $CACHE/libs 是跨版本复用的，里面会残留旧版本（material3-android-1.3.0.jar、
+# foundation-1.7.2.jar …）。以前这里是 ls libs/*.jar 全量拼接，而字典序把
+# 1.3.0 排在 1.5.0 前面 —— 于是 material3 的 1.5 新 API（MotionScheme、
+# MaterialExpressiveTheme）在类型检查里"不存在"，而 1.3 的老 API 却"存在"。
+# 这是假红也是假绿：本机能过的东西 CI 可能过不了，反之亦然。
+# 现在按 AARS/JARS 清单生成期望列表，顺手删掉残留的旧 jar。
+# AAR 解出来叫 x.jar，原本就是 jar 的保持原名 —— 两种情况都要照顾到。
+jar_name() {
+  local b; b="$(basename "$1")"
+  case "$b" in
+    *.aar) printf '%s\n' "${b%.aar}.jar" ;;
+    *) printf '%s\n' "$b" ;;
+  esac
+}
+# 另外还有几个不走 AAR 清单、直接 fetch 进来的 jar（自定义文件名），也要一起算进来，
+# 否则会被下面的清理当成残留删掉 —— 表现是 kotlinx.serialization 整片 unresolved。
+EXTRA_JARS=("serialization-json.jar" "serialization-core.jar" "coroutines-android.jar")
+EXPECTED_NAMES="$(
+  {
+    for rel in "${AARS[@]}" "${JARS[@]}"; do jar_name "$rel"; done
+    printf '%s\n' "${EXTRA_JARS[@]}"
+  } | sort -u
+)"
+for f in "$CACHE"/libs/*.jar; do
+  [ -e "$f" ] || continue
+  if ! printf '%s\n' "$EXPECTED_NAMES" | grep -qxF "$(basename "$f")"; then
+    rm -f -- "$f"
+  fi
+done
+LIBS_CP="$ANDROID_JAR:$STDLIB_JAR:$COROUTINES_JAR"
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  LIBS_CP="$LIBS_CP:$CACHE/libs/$name"
+done <<< "$EXPECTED_NAMES"
 
 kc() { java -Xmx2g -cp "$COMPILER_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "$@"; }
 
-# ---------- 6. core：编译 + 跑规则引擎断言 ----------
+# ---------- 7. core：编译 + 跑规则引擎断言 ----------
 echo "==> [1/2] core 规则引擎"
 rm -rf "$CACHE/out-core"; mkdir -p "$CACHE/out-core"
 kc "$ROOT/core/src/main/kotlin/com/gaokao/score/core/" \
@@ -173,7 +210,7 @@ kc "$ROOT/core/src/main/kotlin/com/gaokao/score/core/" \
    -d "$CACHE/out-core" 2>&1 | grep -v 'unable to find' || true
 java -cp "$CACHE/out-core:$STDLIB_JAR" com.gaokao.score.core.VerifyMain
 
-# ---------- 7. app：类型检查 ----------
+# ---------- 8. app：类型检查 ----------
 echo "==> [2/2] app 类型检查（Compose + 小组件 + 数据层）"
 rm -rf "$CACHE/out-app"; mkdir -p "$CACHE/out-app"
 LOG="$CACHE/app-compile.log"

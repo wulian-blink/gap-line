@@ -208,3 +208,36 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   "cannot access ... which is a supertype"。
 
 代价：升级后 CI 只能证明"能编译能打包"，**边到边布局这类运行时效果仍要装机看一眼**。
+## ADR-12 · 设计令牌与 M3 Expressive 动效（v0.4）
+
+背景：功能都做完了，但界面一直停留在"material3 默认值 + 手工微调"：
+色板只显式给了 9 个角色（其余 39 个落回 material3 的基线紫）、
+数字是比例字宽（滚动时整行抖）、圆角散落在 6 个文件、动效是手调 tween。
+对照 PiliPlus（Flutter/M3 Expressive）的做法后重做了这一层，细节见
+[research/optimization-plan.md](research/optimization-plan.md)。
+
+决策：
+
+- **色板必须给全 48 个角色**（ui/theme/Color.kt）。只改 primary 会让
+  outline / surfaceContainer* / tertiary 退回基线紫——这不是"没配全"，是配错了色相。
+  色板由种子 #1F6F5C 经 material-color-utilities 的 CorePalette 按 M3 2021 tone 表生成，
+  **结果是常量**，运行时不依赖取色库；换主色 = 换种子重新生成整份。
+- **语义色走同一套 tonal palette**（ui/theme/GapPalette.kt）：红/绿不再是
+  Material 2 调色板的写死值，而是 error/primary 色板的 tone，且保证对比度 ≥4.5:1。
+  深浅色由主题一次性决定，**不再往组件里传 dark 参数**。
+- **动效接 M3 Expressive motion scheme**（ui/Motion.kt + Theme.kt）：
+  MaterialExpressiveTheme + MotionScheme.expressive()，页面用 spatial&lt;T&gt;(tier)（弹簧，允许过冲）
+  与 effects&lt;T&gt;(tier)（短 tween，不许过冲）。毫秒档（Fast/Normal/Slow/Slower）只留给
+  SizeTransform、animateScrollBy 这类必须给具体时长的 API。
+  LocalMotionScale 仍在，关掉系统动画时一律 snap。
+- **触觉有唯一入口**（ui/Haptics.kt）：HapticFeedback.tap()/tick()/confirm()/reject()。
+  写成扩展函数而不是 @Composable，因为 onClick 这类非组合上下文也要能调。
+- **形状与间距 token 化**（ui/theme/Shape.kt）：页面里不再出现 RoundedCornerShape(12.dp)。
+- **层级靠色阶不靠阴影**：卡片 surfaceContainerLow + elevation 0；面板 tonalElevation 2。
+  这条与 ADR-8「动效分层」同源：M3 Expressive 的"浮起"由颜色表达，阴影只用于真浮层。
+- **自绘点击区必须给语义**：pointerInput + detectTapGestures 只用于"需要自定义手势判定"
+  的地方（滚轮点按），且必须同时给 Role.Button + onClick 语义和触觉；
+  普通按钮一律用 IconButton / Surface(onClick) / Button，白拿涟漪与无障碍。
+
+代价：MaterialExpressiveTheme 会改变按钮/卡片的默认形态（胶囊化），
+这类运行时效果本机验证不了，只能装机看。不想要就把 motionScheme 换 standard()。

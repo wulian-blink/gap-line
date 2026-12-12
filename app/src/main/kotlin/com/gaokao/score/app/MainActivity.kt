@@ -7,7 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.ui.AppRoot
 import com.gaokao.score.app.ui.theme.GaokaoTheme
 
@@ -19,7 +23,15 @@ public class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            GaokaoTheme {
+            // 外观设置（跟随壁纸取色 / 纯黑）存在 DataStore 里，主题要读到它，
+            // 所以这一份订阅放在主题外层；AppRoot 内部订阅的是同一份数据（DataStore 有缓存，
+            // 不会重复读盘）。
+            val repository = remember { AppRepository.get(applicationContext) }
+            val data by repository.data.collectAsStateWithLifecycle(initialValue = null)
+            GaokaoTheme(
+                dynamicColor = data?.settings?.dynamicColor == true,
+                pureBlack = data?.settings?.pureBlack == true,
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
