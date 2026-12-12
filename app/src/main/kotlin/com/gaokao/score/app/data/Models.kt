@@ -49,6 +49,15 @@ public data class SettingsDto(
      * 只有再选科目（化/地）有意义，其余科目读了也会被忽略。
      */
     val linked: Map<String, Boolean> = emptyMap(),
+    /**
+     * 是否从系统壁纸取色（Material You，Android 12+）。
+     *
+     * 默认关闭：这个 App 的识别度有一半来自品牌绿，跟随壁纸会把它冲掉。
+     * 想要"整机一个色调"的用户可以在设置里打开。
+     */
+    val dynamicColor: Boolean = false,
+    /** 深色模式下用纯黑背景（OLED 省电，也减少夜间眩光）。 */
+    val pureBlack: Boolean = false,
 )
 
 /** 全部持久化数据（也是导入导出 zip 中 data.json 的结构）。 */

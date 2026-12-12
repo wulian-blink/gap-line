@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- "刷新"按钮背景：半透明强调色，浅色/深色桌面上都可用，所以不单独做 drawable-night -->
+<!-- "刷新"按钮背景：品牌绿的低透明度底 + 细描边（浅色桌面用） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#1A2F6FEB" />
+    <solid android:color="#14006B57" />
     <corners android:radius="8dp" />
     <stroke
         android:width="1dp"
-        android:color="#332F6FEB" />
+        android:color="#33006B57" />
 </shape>

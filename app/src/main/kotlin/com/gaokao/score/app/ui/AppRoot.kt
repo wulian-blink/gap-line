@@ -1,13 +1,11 @@
 package com.gaokao.score.app.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +39,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gaokao.score.app.data.AppRepository
@@ -259,136 +258,130 @@ public fun AppRoot() {
 
     // 每个页签自己的 rememberSaveable 状态（滚动位置等）都留在这里，切走再切回来不会丢。
     val screenStates = rememberSaveableStateHolder()
-    val motionScale = rememberSystemMotionScale()
 
     // 页签切换：半条现在会自动落库，不再拦着用户，直接切。
     // 点到「录入」时顺手标记它已经进树（预热的兜底：用户启动后立刻点也不会白等）。
+    val haptics = LocalHapticFeedback.current
     val switchTab: (Int) -> Unit = { target ->
         if (target == Tab.Entry.ordinal) entryReady = true
+        // 切页签给一次轻触：底部导航没有"按下"的视觉反馈（指示器是移过去的），
+        // 少了这一下会感觉点了没反应。重复点同一个页签不震。
+        if (target != tab) haptics.tap()
         tab = target
     }
 
-    CompositionLocalProvider(LocalMotionScale provides motionScale) {
-        Scaffold(
-            bottomBar = {
-                NavigationBar {
-                    Tab.entries.forEach { item ->
-                        NavigationBarItem(
-                            selected = tab == item.ordinal,
-                            onClick = { switchTab(item.ordinal) },
-                            icon = {
-                                Icon(
-                                    imageVector = when (item) {
-                                        Tab.Home -> Icons.Filled.Flag
-                                        Tab.Trend -> Icons.AutoMirrored.Filled.ShowChart
-                                        Tab.Entry -> Icons.Filled.Edit
-                                        Tab.Settings -> Icons.Filled.Settings
-                                    },
-                                    contentDescription = item.label,
-                                )
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { item ->
+                    NavigationBarItem(
+                        selected = tab == item.ordinal,
+                        onClick = { switchTab(item.ordinal) },
+                        icon = {
+                            Icon(
+                                imageVector = when (item) {
+                                    Tab.Home -> Icons.Filled.Flag
+                                    Tab.Trend -> Icons.AutoMirrored.Filled.ShowChart
+                                    Tab.Entry -> Icons.Filled.Edit
+                                    Tab.Settings -> Icons.Filled.Settings
+                                },
+                                contentDescription = item.label,
+                            )
+                        },
+                        label = { Text(item.label) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        val contentModifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+
+        if (current == null) {
+            // DataStore 首帧读取通常只有几毫秒：铺一块同色空白，比先转一个圈再消失干净。
+            Box(modifier = contentModifier)
+            return@Scaffold
+        }
+
+        // transitionSpec 不是 @Composable 上下文，动画规范要在外面取好
+        val fadeInSpec = effects<Float>(MotionTier.Default)
+        val fadeOutSpec = effects<Float>(MotionTier.Fast)
+        val scaleSpec = spatial<Float>(MotionTier.Default)
+        Box(modifier = contentModifier) {
+            // 常驻的录入页放在最下面，两条理由：
+            // 1) 触摸：点击先落到最上层命中的节点。三页的根都是铺满的可滚动容器，
+            //    落点会被它们接住，只有卡缝那种"没人处理"的位置才会漏下来，
+            //    漏下来的由 EntryHost 里的 swallowPointerEvents 兜住；
+            // 2) 绘制：隐藏时 drawWithContent 直接不画，不需要靠上面盖一层来遮。
+            // 切到录入时 AnimatedContent 里只剩一个空占位，不会挡住它。
+            if (entryReady || tab == Tab.Entry.ordinal) {
+                EntryHost(
+                    active = tab == Tab.Entry.ordinal,
+                    // 录入页左边是「目标/趋势」、右边是「设置」：从哪边进来就从哪边滑
+                    offsetSign = if (tab < Tab.Entry.ordinal) 1f else -1f,
+                ) {
+                    screenStates.SaveableStateProvider(Tab.Entry.name) {
+                        EntryScreen(
+                            snapshot = current,
+                            draft = draft,
+                            revealToken = revealToken,
+                            onNewRecord = {
+                                // 先收尾再清空：startNew 会把 revision 归零，
+                                // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
+                                // 同一天考了两次就按两次"+"，日期沿用当前选中的那天。
+                                closeDraft()
+                                draft.startNew(draft.dateIso)
                             },
-                            label = { Text(item.label) },
+                            onDateChange = changeDate,
+                            onLinkedChange = changeLinked,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
-            },
-        ) { padding ->
-            val contentModifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-
-            if (current == null) {
-                // DataStore 首帧读取通常只有几毫秒：铺一块同色空白，比先转一个圈再消失干净。
-                Box(modifier = contentModifier)
-                return@Scaffold
             }
 
-            // transitionSpec 不是 @Composable 上下文，时长要在外面取好
-            val normalMs = motionDuration(Motion.Normal)
-            val fastMs = motionDuration(Motion.Fast)
-            Box(modifier = contentModifier) {
-                // 常驻的录入页放在最下面，两条理由：
-                // 1) 触摸：点击先落到最上层命中的节点。三页的根都是铺满的可滚动容器，
-                //    落点会被它们接住，只有卡缝那种"没人处理"的位置才会漏下来，
-                //    漏下来的由 EntryHost 里的 swallowPointerEvents 兜住；
-                // 2) 绘制：隐藏时 drawWithContent 直接不画，不需要靠上面盖一层来遮。
-                // 切到录入时 AnimatedContent 里只剩一个空占位，不会挡住它。
-                if (entryReady || tab == Tab.Entry.ordinal) {
-                    EntryHost(
-                        active = tab == Tab.Entry.ordinal,
-                        // 录入页左边是「目标/趋势」、右边是「设置」：从哪边进来就从哪边滑
-                        offsetSign = if (tab < Tab.Entry.ordinal) 1f else -1f,
-                    ) {
-                        screenStates.SaveableStateProvider(Tab.Entry.name) {
-                            EntryScreen(
+            AnimatedContent(
+                targetState = Tab.entries[tab],
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    // M3 的 fade-through：退出的页先快速淡出（effects/fast），
+                    // 新页淡入 + 从 92% 放大到 100%（spatial 弹簧，允许一点点过冲）。
+                    //
+                    // 为什么不用横向位移：底部页签是**平级**关系，位移会暗示层级（"往右更深"），
+                    // 而且整屏横向位移每帧都要重绘一整层，代价比缩放高。
+                    // 缩放 + 淡入在视觉上一样交代了"换页了"，还更便宜。
+                    (
+                        fadeIn(fadeInSpec) + scaleIn(scaleSpec, initialScale = 0.92f)
+                        ).togetherWith(
+                        fadeOut(fadeOutSpec),
+                    )
+                },
+                label = "tab",
+            ) { currentTab ->
+                if (currentTab == Tab.Entry) {
+                    // 录入页常驻在下面的 EntryHost 里，这里只留一个铺满的空占位。
+                    // 必须是铺满的：0x0 的内容会让 AnimatedContent 的测量在过渡中抖动。
+                    Box(Modifier.fillMaxSize())
+                } else {
+                    screenStates.SaveableStateProvider(currentTab.name) {
+                        when (currentTab) {
+                            Tab.Home -> HomeScreen(
                                 snapshot = current,
-                                draft = draft,
-                                revealToken = revealToken,
-                                onNewRecord = {
-                                    // 先收尾再清空：startNew 会把 revision 归零，
-                                    // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
-                                    // 同一天考了两次就按两次"+"，日期沿用当前选中的那天。
-                                    closeDraft()
-                                    draft.startNew(draft.dateIso)
-                                },
-                                onDateChange = changeDate,
-                                onLinkedChange = changeLinked,
+                                onAddRecord = { switchTab(Tab.Entry.ordinal) },
                                 modifier = Modifier.fillMaxSize(),
                             )
-                        }
-                    }
-                }
-
-                AnimatedContent(
-                    targetState = Tab.entries[tab],
-                    modifier = Modifier.fillMaxSize(),
-                    transitionSpec = {
-                        // 往右的页签从右边进，往左的从左边进；位移只有屏宽的 6%，
-                        // 足以交代"换页了"，又不会让人等它滑完。
-                        val forward = targetState.ordinal > initialState.ordinal
-                        val enterOffset = { width: Int -> (width * 0.06f).toInt() * if (forward) 1 else -1 }
-                        val exitOffset = { width: Int -> (width * 0.04f).toInt() * if (forward) -1 else 1 }
-                        (
-                            fadeIn(tween(normalMs, easing = Motion.Standard)) +
-                                slideInHorizontally(
-                                    animationSpec = tween(normalMs, easing = Motion.Standard),
-                                    initialOffsetX = enterOffset,
-                                )
-                            ).togetherWith(
-                            fadeOut(tween(fastMs)) +
-                                slideOutHorizontally(
-                                    animationSpec = tween(normalMs, easing = Motion.Standard),
-                                    targetOffsetX = exitOffset,
-                                ),
-                        ).using(SizeTransform(clip = false))
-                    },
-                    label = "tab",
-                ) { currentTab ->
-                    if (currentTab == Tab.Entry) {
-                        // 录入页常驻在下面的 EntryHost 里，这里只留一个铺满的空占位：
-                        // 过渡的方向与尺寸要靠它和以前保持一致——0x0 的内容会让旧页
-                        // 在淡出时被 SizeTransform 挤到左上角。
-                        Box(Modifier.fillMaxSize())
-                    } else {
-                        screenStates.SaveableStateProvider(currentTab.name) {
-                            when (currentTab) {
-                                Tab.Home -> HomeScreen(
-                                    snapshot = current,
-                                    onAddRecord = { switchTab(Tab.Entry.ordinal) },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                Tab.Trend -> HistoryScreen(
-                                    snapshot = current,
-                                    onOpenRecord = openRecord,
-                                    onDeleteRecords = deleteRecords,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                Tab.Settings -> SettingsScreen(
-                                    snapshot = current,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                Tab.Entry -> Unit // 上面已经拦掉
-                            }
+                            Tab.Trend -> HistoryScreen(
+                                snapshot = current,
+                                onOpenRecord = openRecord,
+                                onDeleteRecords = deleteRecords,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Tab.Settings -> SettingsScreen(
+                                snapshot = current,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Tab.Entry -> Unit // 上面已经拦掉
                         }
                     }
                 }
