@@ -31,15 +31,18 @@ public object WidgetChartRenderer {
     /** 最多绘制多少个点；点太密会糊成一片。 */
     private const val MAX_POINTS: Int = 12
 
-    // 折线、圆点、目标虚线、文字在浅色主题下的颜色
-    private val LIGHT_LINE: Int = 0xFF2F6FEB.toInt()
-    private val LIGHT_TARGET: Int = 0xFFF2994A.toInt()
-    private val LIGHT_TEXT: Int = 0xFF5B6672.toInt()
+    // 折线、圆点、目标虚线、文字的颜色。
+    // 取值与 ui/theme/Color.kt 的色板一一对应（折线 = primary、目标线 = error、
+    // 文字 = onSurfaceVariant），否则桌面小组件会是蓝的、App 里是绿的。
+    // 这里是 Int 常量而不是 Compose Color：RemoteViews 这条链路不经过 Compose。
+    private val LIGHT_LINE: Int = 0xFF006B57.toInt()
+    private val LIGHT_TARGET: Int = 0xFFBA1A1A.toInt()
+    private val LIGHT_TEXT: Int = 0xFF3F4945.toInt()
 
-    // 深色主题下的颜色（更亮，保证在深色桌面上可读）
-    private val NIGHT_LINE: Int = 0xFF7CA8FF.toInt()
-    private val NIGHT_TARGET: Int = 0xFFFFB86B.toInt()
-    private val NIGHT_TEXT: Int = 0xFF9AA5B1.toInt()
+    // 深色主题下的颜色（同一色板的 tone 80，保证在深色桌面上可读）
+    private val NIGHT_LINE: Int = 0xFF5EDBBB.toInt()
+    private val NIGHT_TARGET: Int = 0xFFFFB4AB.toInt()
+    private val NIGHT_TEXT: Int = 0xFFBFC9C4.toInt()
 
     /**
      * 把趋势画成位图。

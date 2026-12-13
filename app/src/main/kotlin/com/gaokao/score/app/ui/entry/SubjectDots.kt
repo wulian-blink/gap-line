@@ -27,12 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.confirm
 import com.gaokao.score.app.ui.motionSpring
+import com.gaokao.score.app.ui.tap
+import com.gaokao.score.app.ui.tick
 import com.gaokao.score.core.Subject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -68,6 +71,7 @@ internal fun SubjectDots(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     var expanded by remember { mutableStateOf(false) }
     var scrubIndex by remember { mutableIntStateOf(current) }
     val expand by animateFloatAsState(
@@ -92,11 +96,13 @@ internal fun SubjectDots(
                     val width = size.width.toFloat()
                     val longPress = awaitLongPressOrCancellation(down.id)
                     if (longPress == null) {
-                        // 轻点：直接跳
+                        // 轻点：直接跳（震一下，否则整栏没有任何"按到了"的反馈）
+                        haptics.tap()
                         onJump(indexAt(down.position.x, width))
                         return@awaitEachGesture
                     }
                     // 长按：展开并开始逐点吸附
+                    haptics.confirm()
                     expanded = true
                     scrubIndex = indexAt(longPress.position.x, width)
                     onPreview(scrubIndex)
@@ -106,6 +112,8 @@ internal fun SubjectDots(
                         if (!change.pressed) break
                         val next = indexAt(change.position.x, width)
                         if (next != scrubIndex) {
+                            // 逐点吸附时每换一格给一次 tick：手感是"咔、咔、咔"而不是一片静默
+                            haptics.tick()
                             scrubIndex = next
                             onPreview(next)
                         }
@@ -167,7 +175,9 @@ internal fun SubjectDots(
             val centerOffset = SlotWidth * (scrubIndex.toFloat() - (subjects.size - 1) / 2f)
             Text(
                 text = subjects[scrubIndex].label,
-                fontSize = 12.sp,
+                // 手指下的科目名用 labelSmall（12sp）：它是一闪而过的提示，
+                // 不能和卡片标题抢字号。
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

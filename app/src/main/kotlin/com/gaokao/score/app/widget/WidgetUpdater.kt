@@ -57,13 +57,14 @@ public object WidgetUpdater {
     private const val REQUEST_CODE_REFRESH: Int = 0x5C01
     private const val REQUEST_CODE_OPEN: Int = 0x5C02
 
-    // 文字颜色：浅色 / 深色各一套
-    private val TEXT_LIGHT: Int = 0xFF1F2933.toInt()
-    private val MUTED_LIGHT: Int = 0xFF5B6672.toInt()
-    private val ACCENT_LIGHT: Int = 0xFF2F6FEB.toInt()
-    private val TEXT_NIGHT: Int = 0xFFECEFF4.toInt()
-    private val MUTED_NIGHT: Int = 0xFF9AA5B1.toInt()
-    private val ACCENT_NIGHT: Int = 0xFF7CA8FF.toInt()
+    // 文字颜色：浅色 / 深色各一套。取值与 ui/theme/Color.kt 对齐
+    // （onSurface / onSurfaceVariant / primary），否则小组件和 App 内是两套配色。
+    private val TEXT_LIGHT: Int = 0xFF191C1B.toInt()
+    private val MUTED_LIGHT: Int = 0xFF3F4945.toInt()
+    private val ACCENT_LIGHT: Int = 0xFF006B57.toInt()
+    private val TEXT_NIGHT: Int = 0xFFE1E3E0.toInt()
+    private val MUTED_NIGHT: Int = 0xFFBFC9C4.toInt()
+    private val ACCENT_NIGHT: Int = 0xFF5EDBBB.toInt()
 
     /**
      * 用一份数据快照刷新指定的小组件实例。

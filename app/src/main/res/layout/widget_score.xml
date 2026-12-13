@@ -27,7 +27,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="模考成绩"
-            android:textColor="#FF5B6672"
+            android:textColor="#FF3F4945"
             android:textSize="12sp" />
 
         <Button
@@ -43,7 +43,7 @@
             android:paddingBottom="3dp"
             android:stateListAnimator="@null"
             android:text="刷新"
-            android:textColor="#FF2F6FEB"
+            android:textColor="#FF006B57"
             android:textSize="10sp" />
     </LinearLayout>
 
@@ -72,7 +72,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="还没有模考记录"
-            android:textColor="#FF1F2933"
+            android:textColor="#FF191C1B"
             android:textSize="11sp"
             android:textStyle="bold" />
 
@@ -83,7 +83,7 @@
             android:layout_marginStart="6dp"
             android:maxLines="1"
             android:text="距高考 — 天"
-            android:textColor="#FF5B6672"
+            android:textColor="#FF3F4945"
             android:textSize="10sp" />
     </LinearLayout>
 </LinearLayout>
