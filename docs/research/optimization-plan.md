@@ -95,6 +95,24 @@ class 在 -android 变体里），以前是靠着上一版残留的 savedstate-1
 修法：classpath 只由 AARS/JARS 清单拼，顺手删掉不在清单里的残留 jar；
 savedstate 换成 savedstate-android-1.5.0.aar。
 
+### 3.5 资源自检（新增，CI 第一次红换来的）
+
+第一次跑 CI 时 `packageDebugResources` 直接失败：
+新增的 `values/colors.xml` 又声明了一遍 `ic_launcher_background`，
+而 `values/ic_launcher_background.xml` 早就声明过 —— **Duplicate resources**。
+
+这正是本机检查的结构性盲区：类型检查看得见 Kotlin，看不见资源。
+任何 `@drawable`/`@color` 拼错、同名资源写两遍，都只能等 CI 打包才炸，
+一来一回十几分钟。所以补了 `tools/typecheck/rescheck.py`（纯文本、零依赖）：
+
+- **重复声明**：同一 res 目录（同名 qualifier）里同一 (type, name) 出现两次；
+  或同目录同名不同扩展名（icon.png + icon.jpg）。
+- **悬空引用**：`@drawable/x`、`@color/x`、`@string/x`、`@layout/x`、`@mipmap/x`、`@xml/x`
+  在本模块 res 里找不到声明（`@android:` 跳过）。
+
+已接进 `tools/typecheck/run.sh`，作为第 1/3 步先跑（最便宜、报错也最好懂）。
+它不替代 aapt2：样式属性、manifest 合并、真实打包仍归 CI。
+
 ## 4. 还没做的（按收益/风险排序）
 
 | # | 事项 | 收益 | 风险 | 备注 |

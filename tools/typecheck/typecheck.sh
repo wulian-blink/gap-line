@@ -3,8 +3,9 @@
 #
 # 原理：用 kotlinc 直接编译，classpath 用「android.jar + 从 AAR 里抽出来的 classes.jar」，
 # 再挂上 compose / serialization 两个编译器插件；R 用 tools/typecheck/R.kt 的桩。
-# 这样能查出 90% 的编译错误（API 用错、参数不匹配、少 import），
-# 查不到的只有：资源引用是否正确（aapt2 的事）、Manifest 合并、dex/打包。
+# 这样能查出 90% 的编译错误（API 用错、参数不匹配、少 import）。
+# 资源这一层另外用 tools/typecheck/rescheck.py 兜住「重复声明 / 悬空引用」两类，
+# 剩下的 Manifest 合并、aapt2 真编译、dex/打包仍只能由 CI 发现。
 #
 # 用法：
 #   tools/typecheck/typecheck.sh          # 首次会下载依赖（约 200MB，缓存在 $CACHE）
@@ -200,8 +201,12 @@ done <<< "$EXPECTED_NAMES"
 
 kc() { java -Xmx2g -cp "$COMPILER_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "$@"; }
 
-# ---------- 7. core：编译 + 跑规则引擎断言 ----------
-echo "==> [1/2] core 规则引擎"
+# ---------- 7. 资源自检（零依赖，先跑：它最便宜，报错也最好懂） ----------
+echo "==> [1/3] 资源自检（重复声明 / 悬空引用）"
+python3 "$ROOT/tools/typecheck/rescheck.py" "$ROOT/app/src/main/res"
+
+# ---------- 8. core：编译 + 跑规则引擎断言 ----------
+echo "==> [2/3] core 规则引擎"
 rm -rf "$CACHE/out-core"; mkdir -p "$CACHE/out-core"
 kc "$ROOT/core/src/main/kotlin/com/gaokao/score/core/" \
    "$ROOT/core/src/test/kotlin/com/gaokao/score/core/CoreSpec.kt" \
@@ -210,8 +215,8 @@ kc "$ROOT/core/src/main/kotlin/com/gaokao/score/core/" \
    -d "$CACHE/out-core" 2>&1 | grep -v 'unable to find' || true
 java -cp "$CACHE/out-core:$STDLIB_JAR" com.gaokao.score.core.VerifyMain
 
-# ---------- 8. app：类型检查 ----------
-echo "==> [2/2] app 类型检查（Compose + 小组件 + 数据层）"
+# ---------- 9. app：类型检查 ----------
+echo "==> [3/3] app 类型检查（Compose + 小组件 + 数据层）"
 rm -rf "$CACHE/out-app"; mkdir -p "$CACHE/out-app"
 LOG="$CACHE/app-compile.log"
 kc "$ROOT/app/src/main/kotlin" "$ROOT/tools/typecheck/R.kt" \

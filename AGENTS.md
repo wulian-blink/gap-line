@@ -7,12 +7,14 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 内置数据是广东物理类 750 分制 15 档（720→440 每 20 分），用户可改可增可删。
 
 ## 动手前必须知道
-1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败），再 push 让 GitHub Actions 编。
+1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（含资源自检：重复声明/悬空引用，这两类只有 aapt2 才会发现）（不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败），再 push 让 GitHub Actions 编。
 2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
 5. **日常装机用 release 包**（`assembleRelease`，debuggable=false 才有 AOT + Compose release 变体）。签名固定在 `keystore/gaokao-release.jks` + `keystore.properties`（故意进仓库，见文件内注释），debug 与 release 同签名，别再让 CI 现生成 debug keystore——那会让覆盖安装必然失败。
-6. 动效参数只在 `ui/Motion.kt` 里定义（Fast/Normal/Slow + 两条缓动），页面不要写裸 `tween(300)`；`transitionSpec` 这类 lambda 不是 @Composable 上下文，时长要在外面取好再传进去。
+6. 动效参数只在 `ui/Motion.kt` 里定义：毫秒档（Fast/Normal/Slow/Slower）+ 曲线 + 弹簧，以及 M3 的 `spatial<T>()`（位移，弹簧）/ `effects<T>()`（颜色透明度，短 tween）。页面不要写裸 `tween(300)`；`transitionSpec` 这类 lambda 不是 @Composable 上下文，规范要在外面取好再传进去。
+7. 颜色/圆角/间距走 `ui/theme/`（`Color.kt` 的 48 角色色板、`GapPalette.kt` 的红绿语义色 `gapColor(direction, level)`、`Shape.kt` 的 Shapes+Spacing）。页面里不要写 `Color(0xFF...)` 或 `RoundedCornerShape(12.dp)`；深浅色由主题决定，**不要往组件里传 dark 参数**。
+8. 触觉走 `ui/Haptics.kt` 的 `tap/tick/confirm/reject`；自绘点击区（`pointerInput`）必须同时给 `Role.Button` + `onClick` 语义，否则 TalkBack 点不到。普通按钮一律用 IconButton / Surface(onClick) / Button，白拿涟漪与无障碍。
 
 ## 结构
 - `:core` 纯 Kotlin 零依赖 —— 目标线进阶、色阶阈值、双口径、统计。**改规则先改这里并补断言**
