@@ -31,7 +31,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.gaokao.score.app.ui.Motion
 import com.gaokao.score.app.ui.confirm
 import com.gaokao.score.app.ui.motionSpring
@@ -176,7 +175,9 @@ internal fun SubjectDots(
             val centerOffset = SlotWidth * (scrubIndex.toFloat() - (subjects.size - 1) / 2f)
             Text(
                 text = subjects[scrubIndex].label,
-                fontSize = 12.sp,
+                // 手指下的科目名用 labelSmall（12sp）：它是一闪而过的提示，
+                // 不能和卡片标题抢字号。
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

@@ -38,6 +38,15 @@ import androidx.compose.ui.unit.sp
 import com.gaokao.score.app.ui.tick
 
 /**
+ * 键盘数字字号：比正文大得多，是因为手指要按的是一块 52dp 高的圆角块，
+ * 字小会显得"块很大字很小"。这个尺寸不属于 M3 的字号阶梯，所以单独定。
+ */
+private val KeypadDigitSize = 26.sp
+
+/** 清空/退格的标签字号：它们不是数字，略小一档才不会被误读成可输入的字符。 */
+private val KeypadActionSize = 15.sp
+
+/**
  * 自绘数字键盘。
  *
  * 为什么不用系统输入法：滚轮下面没有输入框，硬塞一个隐形 TextField 会让 IME 顶起整页、
@@ -89,7 +98,9 @@ internal fun NumberPad(
                 }
                 Text(
                     text = if (text.isBlank()) "未填" else text,
-                    fontSize = 32.sp,
+                    // 输入回显用 headlineLarge（32sp）：和主界面的总分同一个量级，
+                    // 让人一眼确认"我输的就是这个数"。
+                    style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = if (valid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
@@ -166,7 +177,7 @@ private fun KeypadKey(
         contentAlignment = Alignment.Center,
     ) {
         if (isDigit) {
-            Text(label, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, fontSize = KeypadDigitSize, fontWeight = FontWeight.SemiBold)
         } else if (label == "退格") {
             Icon(
                 Icons.AutoMirrored.Filled.Backspace,
@@ -174,7 +185,7 @@ private fun KeypadKey(
                 modifier = Modifier.size(20.dp),
             )
         } else {
-            Text(label, fontSize = 15.sp, textAlign = TextAlign.Center)
+            Text(label, fontSize = KeypadActionSize, textAlign = TextAlign.Center)
         }
     }
 }
