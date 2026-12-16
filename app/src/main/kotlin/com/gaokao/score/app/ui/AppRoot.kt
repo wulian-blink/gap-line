@@ -1,8 +1,8 @@
 package com.gaokao.score.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -318,8 +318,6 @@ public fun AppRoot() {
             if (entryReady || tab == Tab.Entry.ordinal) {
                 EntryHost(
                     active = tab == Tab.Entry.ordinal,
-                    // 录入页左边是「目标/趋势」、右边是「设置」：从哪边进来就从哪边滑
-                    offsetSign = if (tab < Tab.Entry.ordinal) 1f else -1f,
                 ) {
                     screenStates.SaveableStateProvider(Tab.Entry.name) {
                         EntryScreen(
@@ -391,7 +389,7 @@ public fun AppRoot() {
 }
 
 /**
- * 常驻页签的容器：只改 alpha 与横向位移，**不重建内容**。
+ * 常驻页签的容器：只改 alpha 与缩放，**不重建内容**，动效与其它页签的 AnimatedContent 一致。
  *
  * 为什么不用 AnimatedContent：它会把切走的页签销毁，切回来再组装一次。
  * 录入页一次组装（pager + 每卡两个滚轮，每个滚轮里还嵌着 LazyColumn）比其它三页
@@ -405,28 +403,35 @@ public fun AppRoot() {
 @Composable
 private fun EntryHost(
     active: Boolean,
-    offsetSign: Float,
     content: @Composable () -> Unit,
 ) {
-    val normalMs = motionDuration(Motion.Normal)
-    val fastMs = motionDuration(Motion.Fast)
-    // 进入走 Normal、退出走 Fast，和 AnimatedContent 里那两段时长一致
+    // 与其它页签的 transitionSpec 用同一套规范：
+    // 进入 fadeIn(effects/Default) + scaleIn(spatial/Default, 0.92)，退出 fadeOut(effects/Fast)。
+    // 这里不能复用 AnimatedContent（会销毁重建录入页），只能手动复刻它的两段效果。
+    val fadeInSpec = effects<Float>(MotionTier.Default)
+    val fadeOutSpec = effects<Float>(MotionTier.Fast)
+    val scaleSpec = spatial<Float>(MotionTier.Default)
     val alpha = animateFloatAsState(
         targetValue = if (active) 1f else 0f,
-        animationSpec = tween(if (active) normalMs else fastMs),
+        animationSpec = if (active) fadeInSpec else fadeOutSpec,
         label = "entryAlpha",
     )
-    val shift = animateFloatAsState(
-        targetValue = if (active) 0f else offsetSign * 0.06f,
-        animationSpec = tween(normalMs, easing = Motion.Standard),
-        label = "entryShift",
-    )
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(active) {
+        if (active) {
+            // 和 scaleIn 一样从 92% 放大到 100%；退出不缩小（其它页签退出也只淡出），
+            // 下次进入前再复位，省得退出过程中画面突然缩一下。
+            scale.snapTo(0.92f)
+            scale.animateTo(1f, scaleSpec)
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 this.alpha = alpha.value
-                translationX = shift.value * size.width
+                scaleX = scale.value
+                scaleY = scale.value
             }
             // 藏起来的时候整页不画：否则每帧都要合成一张全屏图层
             .drawWithContent { if (alpha.value > 0.001f) drawContent() }
