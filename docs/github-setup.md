@@ -16,7 +16,7 @@
 ```bash
 git clone <本地仓库导出的 bundle 或在手机上打包的 zip>
 git remote add origin https://github.com/<你的用户名>/gaokao-score.git
-git push -u origin master
+git push -u origin main
 ```
 
 ### B. 给我一个临时 PAT，我在手机上直接推
