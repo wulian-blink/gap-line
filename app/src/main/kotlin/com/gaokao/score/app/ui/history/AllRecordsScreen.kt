@@ -63,7 +63,7 @@ private enum class RecordFilter(val label: String) {
 @Composable
 internal fun AllRecordsScreen(
     snapshot: ScoreService.Snapshot,
-    onOpenRecord: (ScoreSheet) -> Unit,
+    onOpenRecord: (ScoreSheet, Subject?) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -210,7 +210,7 @@ internal fun AllRecordsScreen(
                     basis = basis,
                     selectedIds = selectedIds,
                     onRecordClick = { sheet ->
-                        if (selecting) toggle(sheet.id) else onOpenRecord(sheet)
+                        if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
                     },
                     onRecordLongClick = { sheet ->
                         selecting = true
@@ -243,7 +243,7 @@ internal fun AllRecordsScreen(
                                 selectionMode = selecting,
                                 selected = sheet.id in selectedIds,
                                 onClick = {
-                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet)
+                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
                                 },
                                 onLongClick = {
                                     selecting = true
@@ -258,7 +258,7 @@ internal fun AllRecordsScreen(
                                 selectionMode = selecting,
                                 selected = sheet.id in selectedIds,
                                 onClick = {
-                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet)
+                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
                                 },
                                 onLongClick = {
                                     selecting = true

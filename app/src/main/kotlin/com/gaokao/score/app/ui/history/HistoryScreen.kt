@@ -221,9 +221,9 @@ public fun HistoryScreen(
         ) {
             AllRecordsScreen(
                 snapshot = snapshot,
-                onOpenRecord = {
+                onOpenRecord = { sheet, subject ->
                     showAllRecords = false
-                    onOpenRecord(it, null)
+                    onOpenRecord(sheet, subject)
                 },
                 onDeleteRecords = onDeleteRecords,
                 onDismiss = { showAllRecords = false },
