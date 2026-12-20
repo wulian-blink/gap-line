@@ -140,8 +140,13 @@ public fun HistoryScreen(
         }
     }
     LaunchedEffect(safeScope) {
-        if (pagerState.currentPage != safeScope && pagerState.settledPage != safeScope) {
-            pagerState.animateScrollToPage(safeScope)
+        // 切回本页时 PagerState 可能恢复成“停在两页之间”的偏移，页面会错位；
+        // currentPage/settledPage 相同也要检查 offsetFraction，并直接对齐到整页。
+        if (pagerState.currentPage != safeScope ||
+            pagerState.settledPage != safeScope ||
+            pagerState.currentPageOffsetFraction != 0f
+        ) {
+            pagerState.scrollToPage(safeScope)
         }
     }
 

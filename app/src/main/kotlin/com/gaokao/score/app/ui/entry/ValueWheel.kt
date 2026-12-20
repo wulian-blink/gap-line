@@ -72,6 +72,7 @@ internal fun ValueWheel(
     slots: List<WheelSlot>,
     selected: Int?,
     passive: Boolean,
+    active: Boolean,
     fadeColor: Color,
     semanticsLabel: String,
     onSelect: (Int?) -> Unit,
@@ -98,6 +99,7 @@ internal fun ValueWheel(
 
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentSlots by rememberUpdatedState(slots)
+    val currentActive by rememberUpdatedState(active)
     val chaseSpec = motionSpring(Motion.WheelChase)
 
     BoxWithConstraints(
@@ -129,7 +131,7 @@ internal fun ValueWheel(
                 .distinctUntilChanged()
                 .map { index -> index to currentSlots.getOrNull(index)?.value }
                 .collect { (_, value) ->
-                    if (!ready || programmatic.value) return@collect
+                    if (!currentActive || !ready || programmatic.value) return@collect
                     lastReported.value = value
                     val now = android.os.SystemClock.uptimeMillis()
                     if (now - lastHapticAt >= HapticIntervalMs) {
@@ -143,8 +145,8 @@ internal fun ValueWheel(
         // 外部改值 -> 滚过去。用户正在自己滚的时候不抢（否则会抢手势）。
         // 这里刻意不把 ready 当 key：ready 只用于压住首次上报，而首次的档位已经由
         // LazyListState 的初始下标摆好，不需要再补滚一次；当 key 反而会多一次整轮重组。
-        LaunchedEffect(selectedIndex, selected, rowHeightPx) {
-            if (!ready) return@LaunchedEffect
+        LaunchedEffect(selectedIndex, selected, rowHeightPx, active) {
+            if (!active || !ready) return@LaunchedEffect
             if (lastReported.value == selected) return@LaunchedEffect
             if (state.isScrollInProgress) return@LaunchedEffect
             val delta = selectedIndex - position.value
@@ -152,9 +154,9 @@ internal fun ValueWheel(
             programmatic.value = true
             try {
                 state.animateScrollBy(delta * rowHeightPx, chaseSpec)
+                lastReported.value = selected
             } finally {
                 programmatic.value = false
-                lastReported.value = selected
             }
         }
 
