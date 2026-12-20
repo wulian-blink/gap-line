@@ -121,6 +121,7 @@ internal fun EntryScreen(
     snapshot: ScoreService.Snapshot,
     draft: EntryDraftState,
     revealToken: Int,
+    revealSubject: Subject?,
     onNewRecord: () -> Unit,
     onDateChange: (String) -> Unit,
     onLinkedChange: (Subject, Boolean) -> Unit,
@@ -141,6 +142,12 @@ internal fun EntryScreen(
     // 从历史打开一条"待补全"的记录：AppRoot 把 token +1，这里滚到第一张缺的卡、抖一下。
     LaunchedEffect(revealToken) {
         if (revealToken <= 0) return@LaunchedEffect
+        val subjectIndex = revealSubject?.let { Subject.ORDER.indexOf(it) }
+            ?.takeIf { it >= 0 }
+        if (subjectIndex != null) {
+            pagerState.animateScrollToPage(subjectIndex)
+            return@LaunchedEffect
+        }
         val target = draft.firstMissingIndex()
         if (target < 0) return@LaunchedEffect
         pagerState.animateScrollToPage(target)
@@ -278,6 +285,10 @@ internal fun EntryScreen(
                         subject = Subject.ORDER[index],
                         pageIndex = index,
                         pagerState = pagerState,
+                        // 只让停稳后的当前页滚轮做自动滚动：邻页也在组合里，
+                        // 如果它们一起从 0 滚到目标分，沿用/撤销时会同时跑 6 个长动画，
+                        // 手机直接掉帧。等用户真的滑到那一页，再让它自己滚过去。
+                        active = index == pagerState.settledPage,
                         draft = draft,
                         snapshot = snapshot,
                         shakeSubject = shakeSubject,
@@ -417,6 +428,7 @@ private fun SubjectCard(
     subject: Subject,
     pageIndex: Int,
     pagerState: PagerState,
+    active: Boolean,
     draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
     shakeSubject: Subject?,
@@ -505,6 +517,7 @@ private fun SubjectCard(
                             slots = rawSlotList,
                             selected = raw,
                             passive = linked && activeKind == FieldKind.ASSIGNED,
+                            active = active,
                             fadeColor = cardColor,
                             semanticsLabel = subject.label + " 卷面分",
                             onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
@@ -525,6 +538,7 @@ private fun SubjectCard(
                             slots = assignedSlotList,
                             selected = assigned,
                             passive = linked && activeKind == FieldKind.RAW,
+                            active = active,
                             fadeColor = cardColor,
                             semanticsLabel = subject.label + " 赋分",
                             onSelect = { draft.setValue(FieldKey(subject, FieldKind.ASSIGNED), it) },
@@ -556,6 +570,7 @@ private fun SubjectCard(
                         slots = rawSlotList,
                         selected = raw,
                         passive = false,
+                        active = active,
                         fadeColor = cardColor,
                         semanticsLabel = subject.label + " 卷面分",
                         onSelect = { draft.setValue(FieldKey(subject, FieldKind.RAW), it) },
@@ -600,6 +615,7 @@ private fun WheelWithTap(
     slots: List<WheelSlot>,
     selected: Int?,
     passive: Boolean,
+    active: Boolean,
     fadeColor: Color,
     semanticsLabel: String,
     onSelect: (Int?) -> Unit,
@@ -627,6 +643,7 @@ private fun WheelWithTap(
             slots = slots,
             selected = selected,
             passive = passive,
+            active = active,
             fadeColor = fadeColor,
             semanticsLabel = semanticsLabel,
             onSelect = onSelect,

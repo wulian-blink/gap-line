@@ -110,6 +110,8 @@ public fun AppRoot() {
 
     // 从历史打开一条"待补全"的记录时 +1：录入页据此滚到第一张缺的卡。
     var revealToken by remember { mutableIntStateOf(0) }
+    // 从趋势单科记录打开时带上科目：录入页据此直接跳到那一科。
+    var revealSubject by remember { mutableStateOf<Subject?>(null) }
     // 录入页是否已经常驻进树里（见下面的 EntryHost）。
     var entryReady by rememberSaveable { mutableStateOf(false) }
     var widgetJob by remember { mutableStateOf<Job?>(null) }
@@ -266,13 +268,14 @@ public fun AppRoot() {
     }
 
     // 历史页点一条记录：先收尾当前稿，再把它载入草稿并切到录入页。
-    val openRecord: (ScoreSheet) -> Unit = { sheet ->
+    val openRecord: (ScoreSheet, Subject?) -> Unit = { sheet, subject ->
         if (sheet.id != draft.id) {
             closeDraft()
             draft.loadSheet(sheet)
         }
-        // 待补全的记录：让录入页滚到第一张缺的卡
-        if (!sheet.isComplete) revealToken++
+        revealSubject = subject
+        // 单科记录直接跳那一科；待补全记录让录入页滚到第一张缺的卡。
+        if (subject != null || !sheet.isComplete) revealToken++
         // 这条路径不经过 switchTab，得自己标记：否则之后切走会把常驻的录入页丢掉
         entryReady = true
         tab = Tab.Entry.ordinal
@@ -357,6 +360,7 @@ public fun AppRoot() {
                             snapshot = current,
                             draft = draft,
                             revealToken = revealToken,
+                            revealSubject = revealSubject,
                             onNewRecord = {
                                 // 先收尾再清空：startNew 会把 revision 归零，
                                 // 在途的防抖保存会被 collectLatest 取消，不清就丢记录。
@@ -403,7 +407,11 @@ public fun AppRoot() {
                                 scope = selectedScope,
                                 onScopeChange = { selectedScope = it },
                                 onAddRecord = { switchTab(Tab.Entry.ordinal) },
-                                onOpenTrend = { switchTab(Tab.Trend.ordinal) },
+                                onOpenTrend = { subject ->
+                                    // 直接指定要看的科目，不依赖 pager 当前停在哪一页。
+                                    selectedScope = Subject.ORDER.indexOf(subject) + 1
+                                    switchTab(Tab.Trend.ordinal)
+                                },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             Tab.Trend -> HistoryScreen(
