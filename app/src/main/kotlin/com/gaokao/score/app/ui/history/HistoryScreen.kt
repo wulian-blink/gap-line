@@ -116,7 +116,7 @@ public fun HistoryScreen(
     snapshot: ScoreService.Snapshot,
     scope: Int,
     onScopeChange: (Int) -> Unit,
-    onOpenRecord: (ScoreSheet) -> Unit,
+    onOpenRecord: (ScoreSheet, Subject?) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -135,8 +135,9 @@ public fun HistoryScreen(
                 // 离开旧页时归零；到达新页不硬跳，避免页面闪一下。
                 listStates[previous].scrollToItem(0)
                 previous = page
+                // 首次进入时 pager 可能还停在旧页，不能把共享 scope 覆盖成旧页。
+                onScopeChange(page)
             }
-            onScopeChange(page)
         }
     }
     LaunchedEffect(safeScope) {
@@ -222,7 +223,7 @@ public fun HistoryScreen(
                 snapshot = snapshot,
                 onOpenRecord = {
                     showAllRecords = false
-                    onOpenRecord(it)
+                    onOpenRecord(it, null)
                 },
                 onDeleteRecords = onDeleteRecords,
                 onDismiss = { showAllRecords = false },
@@ -235,7 +236,7 @@ public fun HistoryScreen(
 private fun TrendTotalPage(
     snapshot: ScoreService.Snapshot,
     listState: LazyListState,
-    onOpenRecord: (ScoreSheet) -> Unit,
+    onOpenRecord: (ScoreSheet, Subject?) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
     onOpenSubject: (Subject) -> Unit,
     onOpenAllRecords: () -> Unit,
@@ -361,7 +362,7 @@ private fun TrendTotalPage(
                         selectionMode = selecting,
                         selected = sheet.id in selectedIds,
                         onClick = {
-                            if (selecting) toggle(sheet.id) else onOpenRecord(sheet)
+                            if (selecting) toggle(sheet.id) else onOpenRecord(sheet, null)
                         },
                         onLongClick = {
                             selecting = true
@@ -416,7 +417,7 @@ private fun TrendSubjectPage(
     snapshot: ScoreService.Snapshot,
     subject: Subject,
     listState: LazyListState,
-    onOpenRecord: (ScoreSheet) -> Unit,
+    onOpenRecord: (ScoreSheet, Subject?) -> Unit,
 ) {
     val basis = snapshot.basis
     var includeQuizzes by rememberSaveable(subject) { mutableStateOf(true) }
@@ -527,7 +528,7 @@ private fun TrendSubjectPage(
             SubjectRecordRow(
                 point = point,
                 prev = prev,
-                onClick = { sheet?.let(onOpenRecord) },
+                onClick = { sheet?.let { onOpenRecord(it, subject) } },
             )
         }
     }

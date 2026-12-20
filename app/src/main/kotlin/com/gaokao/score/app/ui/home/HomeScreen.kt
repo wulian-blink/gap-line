@@ -89,7 +89,7 @@ public fun HomeScreen(
     scope: Int,
     onScopeChange: (Int) -> Unit,
     onAddRecord: () -> Unit,
-    onOpenTrend: () -> Unit,
+    onOpenTrend: (Subject) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val safeScope = scope.coerceIn(0, ScopeLabels.lastIndex)
@@ -107,8 +107,10 @@ public fun HomeScreen(
                 // 离开旧页时把它归零，回来时自然在顶部；不在到达新页后硬跳，避免闪一下。
                 scrollStates[previous].scrollTo(0)
                 previous = page
+                // 只有用户真的换了页才回写 scope。首次进入时 pager 可能还停在旧页，
+                // 那一帧不能把上层共享的 scope 覆盖成旧页（否则“看完整趋势”会跳错科目）。
+                onScopeChange(page)
             }
-            onScopeChange(page)
         }
     }
     LaunchedEffect(safeScope) {
@@ -226,7 +228,7 @@ private fun HomeSubjectPage(
     snapshot: ScoreService.Snapshot,
     subject: Subject,
     scrollState: ScrollState,
-    onOpenTrend: () -> Unit,
+    onOpenTrend: (Subject) -> Unit,
 ) {
     val summary = snapshot.subjectStats[subject]
     val latest = summary?.latest
@@ -366,7 +368,7 @@ private fun HomeSubjectPage(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = onOpenTrend) { Text("看完整趋势") }
+            TextButton(onClick = { onOpenTrend(subject) }) { Text("看完整趋势") }
         }
     }
 }

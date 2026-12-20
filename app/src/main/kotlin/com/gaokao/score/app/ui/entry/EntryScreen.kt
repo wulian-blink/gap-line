@@ -121,6 +121,7 @@ internal fun EntryScreen(
     snapshot: ScoreService.Snapshot,
     draft: EntryDraftState,
     revealToken: Int,
+    revealSubject: Subject?,
     onNewRecord: () -> Unit,
     onDateChange: (String) -> Unit,
     onLinkedChange: (Subject, Boolean) -> Unit,
@@ -141,6 +142,12 @@ internal fun EntryScreen(
     // 从历史打开一条"待补全"的记录：AppRoot 把 token +1，这里滚到第一张缺的卡、抖一下。
     LaunchedEffect(revealToken) {
         if (revealToken <= 0) return@LaunchedEffect
+        val subjectIndex = revealSubject?.let { Subject.ORDER.indexOf(it) }
+            ?.takeIf { it >= 0 }
+        if (subjectIndex != null) {
+            pagerState.animateScrollToPage(subjectIndex)
+            return@LaunchedEffect
+        }
         val target = draft.firstMissingIndex()
         if (target < 0) return@LaunchedEffect
         pagerState.animateScrollToPage(target)
