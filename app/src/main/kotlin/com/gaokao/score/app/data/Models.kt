@@ -3,7 +3,7 @@ package com.gaokao.score.app.data
 import kotlinx.serialization.Serializable
 
 /** 数据版本。改动结构时 +1，导入时做兼容提示。 */
-public const val SCHEMA_VERSION: Int = 1
+public const val SCHEMA_VERSION: Int = 2
 
 @Serializable
 public data class SubjectScoreDto(
@@ -11,6 +11,8 @@ public data class SubjectScoreDto(
     /** 卷面分。可空：联动关掉时用户可能只填了赋分，这时记录是"半条"。 */
     val raw: Int? = null,
     val assigned: Int? = null,
+    /** 单科排名（1 起）。老数据没有这个字段，读出来是 null。 */
+    val rank: Int? = null,
 )
 
 @Serializable
@@ -19,6 +21,8 @@ public data class SheetDto(
     val date: String,
     val scores: List<SubjectScoreDto> = emptyList(),
     val note: String = "",
+    /** 总分排名（1 起）。只在六科完整时展示；老数据缺省为 null。 */
+    val totalRank: Int? = null,
 )
 
 @Serializable

@@ -22,11 +22,13 @@ public object CoreSpec {
         totals()
         levels()
         targetSelection()
+        ladder()
         defaultLines()
         assessment()
         rawBasis()
         stats()
         partialSheets()
+        insights()
         assignment()
         invariants()
         return failures.toList()
@@ -77,6 +79,19 @@ public object CoreSpec {
         // 已跨过的最高档
         expectEq("441已跨440", 440, ScoreEngine.highestAchievedLine(lines, 441)?.total)
         expectEq("721已跨720", 720, ScoreEngine.highestAchievedLine(lines, 721)?.total)
+    }
+
+    private fun ladder() {
+        val lines = DefaultScoreLines.ALL
+        val mid = ScoreEngine.ladder(lines, 454)
+        expectEq("阶梯-已过", 440, mid.achieved?.total)
+        expectEq("阶梯-目标", 460, mid.target?.total)
+        expectEq("阶梯-下一档", 480, mid.next?.total)
+
+        val top = ScoreEngine.ladder(lines, 720)
+        expectEq("阶梯-封顶已过", 720, top.achieved?.total)
+        expectEq("阶梯-封顶无目标", null, top.target)
+        expectEq("阶梯-封顶无下一档", null, top.next)
     }
 
     // ---------- 4. 内置数据自洽 ----------
@@ -198,7 +213,7 @@ public object CoreSpec {
         expectEq("半条-赋分口径有值", true, half.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.ASSIGNED))
         expectEq("半条-算不出赋分虚高", null, half.assignedInflation(Subject.CHEMISTRY))
 
-        // 半条不进趋势 / 不计涨跌 / 不打卡
+        // 半条不进总分趋势 / 不计总分涨跌，但单科分析和打卡都算
         val full1 = ScoreSheet.of(
             "f1", today.minusDays(1),
             Subject.ORDER.associateWith { 90 },
@@ -214,9 +229,88 @@ public object CoreSpec {
         expectEq("半条-趋势末点", 540, Stats.trend(mixed, DefaultScoreLines.ALL).last().total)
         // f1(540) - f2(480) = 60；半条不参与，否则会算出 90 - 100 之类的假数
         expectEq("半条-涨跌跳过", 60, Stats.recentImprovement(mixed))
-        // 只有 f1 是"昨天"，今天（半条）不算打卡；f2 隔了一天，不能把连续天数续成 2
-        expectEq("半条-不计连续天数", 1, Stats.streakDays(mixed, today))
-        expectEq("半条-空列表连续天数", 0, Stats.streakDays(listOf(half), today))
+        // 今天有半条、昨天有 f1，所以连续两天；半条现在是主动记的单科/小测
+        expectEq("半条-也算连续天数", 2, Stats.streakDays(mixed, today))
+        expectEq("只有半条-连续天数", 1, Stats.streakDays(listOf(half), today))
+
+        // 未完整记录没有总分，也不能被当成 0 分
+        expectEq("半条-总分为空", null, half.totalOrNull(ScoreBasis.ASSIGNED))
+        expectEq("完整-总分", 540, full1.totalOrNull(ScoreBasis.ASSIGNED))
+        expectEq("半条-已填科目数", 2, half.enteredCount)
+        expectEq("半条-有内容", true, half.hasAnyScore)
+
+        // 单科趋势包含半条；只完整考试时排除
+        val chinese = Stats.subjectTrend(mixed, Subject.CHINESE, ScoreBasis.ASSIGNED)
+        expectEq("单科趋势-含半条点数", 3, chinese.size)
+        expectEq("单科趋势-含半条末点", 100, chinese.last().value)
+        expectEq("单科趋势-半条标记", false, chinese.last().complete)
+        expectEq("单科趋势-只完整点数", 2, Stats.subjectTrend(
+            mixed, Subject.CHINESE, ScoreBasis.ASSIGNED, completeOnly = true,
+        ).size)
+
+        val chemistry = Stats.subjectSummary(mixed, Subject.CHEMISTRY, ScoreBasis.ASSIGNED)
+        expectEq("单科统计-含半条点数", 3, chemistry.points.size)
+        expectEq("单科统计-末点", 87, chemistry.latest?.value)
+        expectEq("单科统计-平均", 257.0 / 3.0, chemistry.average)
+        expectEq("单科统计-最高", 90, chemistry.max)
+        expectEq("单科统计-最低", 80, chemistry.min)
+        expectEq("单科统计-极差", 10, chemistry.range)
+        expectEq("单科统计-较上次", -3, chemistry.latestDelta)
+        expectEq("单科统计-原始分排除只有赋分的半条", 2, Stats.subjectTrend(
+            mixed, Subject.CHEMISTRY, ScoreBasis.RAW,
+        ).size)
+    }
+
+    // ---------- 8b. 首页洞察：本次变化 / 长期短板 ----------
+    private fun insights() {
+        val s1 = ScoreSheet.of(
+            "i1", LocalDate.of(2026, 10, 20),
+            mapOf(
+                Subject.CHINESE to 103, Subject.MATH to 62, Subject.ENGLISH to 94,
+                Subject.PHYSICS to 40, Subject.CHEMISTRY to 76, Subject.GEOGRAPHY to 87,
+            ),
+            mapOf(Subject.CHEMISTRY to 76, Subject.GEOGRAPHY to 87),
+        )
+        val s2 = ScoreSheet.of(
+            "i2", LocalDate.of(2026, 11, 10),
+            mapOf(
+                Subject.CHINESE to 99, Subject.MATH to 68, Subject.ENGLISH to 96,
+                Subject.PHYSICS to 41, Subject.CHEMISTRY to 88, Subject.GEOGRAPHY to 92,
+            ),
+            mapOf(Subject.CHEMISTRY to 88, Subject.GEOGRAPHY to 92),
+        )
+        val s3 = ScoreSheet.of(
+            "i3", LocalDate.of(2026, 11, 26),
+            mapOf(
+                Subject.CHINESE to 108, Subject.MATH to 62, Subject.ENGLISH to 76,
+                Subject.PHYSICS to 43, Subject.CHEMISTRY to 77, Subject.GEOGRAPHY to 88,
+            ),
+            mapOf(Subject.CHEMISTRY to 77, Subject.GEOGRAPHY to 88),
+        )
+        val insight = Insights.build(listOf(s1, s2, s3), DefaultScoreLines.ALL)
+        expectEq("洞察-总分变化", -30, insight.totalDelta)
+        expectEq("洞察-波动数", 2, insight.movers.size)
+        expectEq("洞察-波动第一科", Subject.ENGLISH, insight.movers[0].subject)
+        expectEq("洞察-波动第一值", -20, insight.movers[0].delta)
+        expectEq("洞察-波动第二科", Subject.CHEMISTRY, insight.movers[1].subject)
+        expectEq("洞察-波动第二值", -11, insight.movers[1].delta)
+        expectEq("洞察-长期短板", Subject.PHYSICS, insight.weak?.subject)
+        expectEq("洞察-长期短板差值", 21, insight.weak?.delta)
+        expectEq("洞察-停滞数", 1, insight.plateau.size)
+        expectEq("洞察-停滞科目", Subject.PHYSICS, insight.plateau[0].subject)
+        expectEq("洞察-停滞三次", listOf(40, 41, 43), insight.plateau[0].values)
+        expectEq("洞察-停滞极差", 3, insight.plateau[0].range)
+        expectEq("洞察-停滞差距", 21, insight.plateau[0].gap)
+
+        // 半条记录不影响洞察：它不参与完整考试序列
+        val partial = ScoreSheet(
+            id = "i4",
+            date = LocalDate.of(2026, 11, 27),
+            scores = mapOf(Subject.ENGLISH to SubjectScore(Subject.ENGLISH, 100)),
+        )
+        val withPartial = Insights.build(listOf(s1, s2, s3, partial), DefaultScoreLines.ALL)
+        expectEq("洞察-忽略半条总分变化", -30, withPartial.totalDelta)
+        expectEq("洞察-忽略半条波动数", 2, withPartial.movers.size)
     }
 
     // ---------- 9. 再选科目赋分估算 ----------
@@ -319,6 +413,38 @@ public object CoreSpec {
             threw = true
         }
         expectEq("空名称被拒绝", true, threw)
+
+        // 排名：从 1 开始；总分排名同样
+        threw = false
+        try {
+            SubjectScore(Subject.CHINESE, 100, rank = 0)
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("单科排名 0 被拒绝", true, threw)
+
+        threw = false
+        try {
+            ScoreSheet(
+                id = "bad-rank",
+                date = LocalDate.of(2027, 1, 1),
+                scores = mapOf(Subject.CHINESE to SubjectScore(Subject.CHINESE, 100)),
+                totalRank = 0,
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("总分排名 0 被拒绝", true, threw)
+
+        val ranked = ScoreSheet.of(
+            id = "ranked",
+            date = LocalDate.of(2027, 1, 2),
+            raws = Subject.ORDER.associateWith { 90 },
+            ranks = mapOf(Subject.CHINESE to 12),
+            totalRank = 120,
+        )
+        expectEq("单科排名保留", 12, ranked.scoreOf(Subject.CHINESE)?.rank)
+        expectEq("总分排名保留", 120, ranked.totalRank)
 
         // 自定义分数线：用户新建一条 610
         val custom = DefaultScoreLines.ALL + ScoreLine("custom-610", "我的目标", 610)

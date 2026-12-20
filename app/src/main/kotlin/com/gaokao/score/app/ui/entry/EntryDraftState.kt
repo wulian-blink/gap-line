@@ -41,6 +41,8 @@ internal class EntryDraftState private constructor(
     val active: SnapshotStateMap<Subject, FieldKind>,
     initialPersisted: Boolean,
     initialNote: String,
+    initialRanks: Map<Subject, Int?> = emptyMap(),
+    initialTotalRank: Int? = null,
 ) {
     /**
      * 下面这几个字段必须是**快照状态**（mutableStateOf / mutableIntStateOf），不能写成普通 var。
@@ -89,12 +91,24 @@ internal class EntryDraftState private constructor(
     /** 记录备注。App 里没有编辑入口，但导入的备份可能带，载入再保存不能把它抹掉。 */
     private var note: String by mutableStateOf(initialNote)
 
+    /** 单科排名（1 起）。没填分数时不会被写进记录。 */
+    private val ranks: SnapshotStateMap<Subject, Int?> =
+        mutableStateMapOf<Subject, Int?>().apply {
+            Subject.ORDER.forEach { put(it, initialRanks[it]) }
+        }
+
+    /** 总分排名（1 起）。六科齐全时才展示；未完整时保留在草稿里。 */
+    var totalRank: Int? by mutableStateOf(initialTotalRank)
+        private set
+
     // ---------- 读 ----------
 
     fun rawOf(subject: Subject): Int? = values[FieldKey(subject, FieldKind.RAW)]
 
     fun assignedOf(subject: Subject): Int? =
         if (subject.hasAssigned) values[FieldKey(subject, FieldKind.ASSIGNED)] else null
+
+    fun rankOf(subject: Subject): Int? = ranks[subject]
 
     fun activeKind(subject: Subject): FieldKind = active[subject] ?: FieldKind.RAW
 
@@ -104,6 +118,11 @@ internal class EntryDraftState private constructor(
     fun isComplete(): Boolean = Subject.ORDER.all { rawOf(it) != null }
 
     fun hasAnyValue(): Boolean = values.values.any { it != null }
+
+    /** 至少填了一科的科目数（只填赋分也算）。 */
+    fun enteredCount(): Int = Subject.ORDER.count {
+        rawOf(it) != null || assignedOf(it) != null
+    }
 
     fun missingCount(): Int = Subject.ORDER.count { rawOf(it) == null }
 
@@ -124,9 +143,9 @@ internal class EntryDraftState private constructor(
             val raw = rawOf(subject)
             val assigned = assignedOf(subject)
             if (raw == null && assigned == null) return@mapNotNull null
-            SubjectScore(subject = subject, raw = raw, assigned = assigned)
+            SubjectScore(subject = subject, raw = raw, assigned = assigned, rank = ranks[subject])
         }.associateBy { it.subject }
-        return ScoreSheet(id = id, date = date, scores = scores, note = note)
+        return ScoreSheet(id = id, date = date, scores = scores, note = note, totalRank = totalRank)
     }
 
     // ---------- 写 ----------
@@ -171,6 +190,22 @@ internal class EntryDraftState private constructor(
         revision++
     }
 
+    /** 单科排名。只接受 >=1 的值；null 表示清除。 */
+    fun setRank(subject: Subject, value: Int?) {
+        val next = value?.takeIf { it >= 1 }
+        if (ranks[subject] == next) return
+        ranks[subject] = next
+        revision++
+    }
+
+    /** 总分排名。只接受 >=1 的值；null 表示清除。 */
+    fun updateTotalRank(value: Int?) {
+        val next = value?.takeIf { it >= 1 }
+        if (totalRank == next) return
+        totalRank = next
+        revision++
+    }
+
     /** 首次播种前用设置里的联动偏好打底（不触发 revision，避免刚启动就写库）。 */
     fun applyLinkedDefaults(linked: Map<Subject, Boolean>) {
         Subject.ORDER.forEach { subject ->
@@ -194,6 +229,8 @@ internal class EntryDraftState private constructor(
             id = UUID.randomUUID().toString()
             values.keys.forEach { key -> values[key] = null }
             active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
+            ranks.keys.forEach { subject -> ranks[subject] = null }
+            totalRank = null
             persisted = false
             note = ""
         }
@@ -221,7 +258,9 @@ internal class EntryDraftState private constructor(
             } else {
                 FieldKind.RAW
             }
+            ranks[subject] = score?.rank
         }
+        totalRank = sheet.totalRank
         persisted = true
         revision++
     }
@@ -243,6 +282,8 @@ internal class EntryDraftState private constructor(
         dateIso = iso
         values.keys.forEach { key -> values[key] = null }
         active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
+        ranks.keys.forEach { subject -> ranks[subject] = null }
+        totalRank = null
         persisted = false
         note = ""
         revision = 0
@@ -259,6 +300,26 @@ internal class EntryDraftState private constructor(
         persisted = false
     }
 
+    /**
+     * 沿用上次六科成绩：只复制分数，不复制日期、备注、排名。
+     * 只在空的新稿上调用；复制后 revision 会触发自动保存（AppRoot 负责撤销）。
+     */
+    fun reuseFrom(sheet: ScoreSheet) {
+        if (!sheet.isComplete || hasAnyValue() || persisted) return
+        Subject.ORDER.forEach { subject ->
+            val score = sheet.scoreOf(subject)
+            values[FieldKey(subject, FieldKind.RAW)] = score?.raw
+            if (subject.hasAssigned) {
+                values[FieldKey(subject, FieldKind.ASSIGNED)] = score?.assigned
+            }
+            ranks[subject] = null
+            active[subject] = FieldKind.RAW
+        }
+        totalRank = null
+        note = ""
+        revision++
+    }
+
     private fun derive(subject: Subject, from: FieldKind): Int? = when (from) {
         FieldKind.RAW -> rawOf(subject)?.let { AssignScore.assign(it) }
         FieldKind.ASSIGNED -> assignedOf(subject)?.let { AssignScore.rawFor(it) }
@@ -266,7 +327,7 @@ internal class EntryDraftState private constructor(
 
     companion object {
         /** Bundle 里的布局版本。改了布局就 +1，旧布局直接放弃（宁可空草稿也不还原错数据）。 */
-        private const val SAVER_VERSION = "v2"
+        private const val SAVER_VERSION = "v3"
 
         fun empty(today: LocalDate, linked: Map<Subject, Boolean> = emptyMap()): EntryDraftState {
             val values = mutableStateMapOf<FieldKey, Int?>()
@@ -284,12 +345,15 @@ internal class EntryDraftState private constructor(
                 active = active,
                 initialPersisted = false,
                 initialNote = "",
+                initialRanks = emptyMap(),
+                initialTotalRank = null,
             )
         }
 
         /**
          * Bundle 里只存字符串（一定可序列化），顺序：
-         * 版本, id, 日期, 已落库, 已播种, 6 个卷面分, 2 个赋分, 6 个主动方, 6 个联动。
+         * 版本, id, 日期, 已落库, 已播种, 6 个卷面分, 2 个赋分, 6 个主动方, 6 个联动, 备注,
+         * 6 个单科排名, 总分排名。
          * 顺序由 [Subject.ORDER] / [Subject.hasAssigned] 唯一决定，还原一定对得上。
          */
         val Saver: Saver<EntryDraftState, Any> = listSaver(
@@ -306,6 +370,8 @@ internal class EntryDraftState private constructor(
                     Subject.ORDER.forEach { add(draft.activeKind(it).name) }
                     Subject.ORDER.forEach { add(if (draft.isLinked(it)) "1" else "0") }
                     add(draft.note)
+                    Subject.ORDER.forEach { add(draft.rankOf(it)?.toString().orEmpty()) }
+                    add(draft.totalRank?.toString().orEmpty())
                 }
             },
             restore = { saved ->
@@ -316,6 +382,9 @@ internal class EntryDraftState private constructor(
                 val base = 5
                 val activeBase = base + rawCount + assignedCount
                 val linkedBase = activeBase + rawCount
+                val noteIndex = linkedBase + rawCount
+                val rankBase = noteIndex + 1
+                val totalRankIndex = rankBase + rawCount
                 fun at(index: Int): String = saved.getOrNull(index) ?: ""
                 fun intAt(index: Int): Int? = at(index).takeIf { it.isNotBlank() }?.toIntOrNull()
 
@@ -339,6 +408,9 @@ internal class EntryDraftState private constructor(
                 val linked = Subject.ORDER.associateWith { subject ->
                     at(linkedBase + Subject.ORDER.indexOf(subject)) != "0"
                 }
+                val ranks = Subject.ORDER.associateWith { subject ->
+                    intAt(rankBase + Subject.ORDER.indexOf(subject))
+                }
                 EntryDraftState(
                     initialId = at(1),
                     initialDateIso = at(2),
@@ -346,7 +418,9 @@ internal class EntryDraftState private constructor(
                     initialLinked = linked,
                     active = active,
                     initialPersisted = at(3) == "1",
-                    initialNote = at(linkedBase + rawCount),
+                    initialNote = at(noteIndex),
+                    initialRanks = ranks,
+                    initialTotalRank = intAt(totalRankIndex),
                 ).also { it.seeded = at(4) == "1" }
             },
         )

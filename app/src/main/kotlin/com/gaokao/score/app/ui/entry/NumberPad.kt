@@ -64,11 +64,12 @@ internal fun NumberPad(
     modifier: Modifier = Modifier,
 ) {
     var text by remember(title, initial) { mutableStateOf(initial?.toString().orEmpty()) }
+    val maxDigits = range.last.toString().length
 
     fun push(digit: Char) {
         val base = if (text == "0") "" else text
         val next = base + digit
-        if (next.length > 3) return
+        if (next.length > maxDigits) return
         val value = next.toIntOrNull() ?: return
         text = if (value > range.last) next.dropLast(1) else next
     }

@@ -1,6 +1,7 @@
 package com.gaokao.score.app.data
 
 import com.gaokao.score.core.Assessment
+import com.gaokao.score.core.Insights
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.ScoreLine
@@ -24,14 +25,22 @@ public object ScoreService {
         val sheets: List<ScoreSheet>,
         /** 六科都填了的完整记录，升序。 */
         val complete: List<ScoreSheet>,
-        /** 没填满的"待补全"记录，新→旧。 */
-        val incomplete: List<ScoreSheet>,
+        /** 没填满的单科/小测记录，新→旧。 */
+        val partial: List<ScoreSheet>,
         /** 最后一条完整记录。半条不参与目标线/差距，否则会显示一个假的"总分"。 */
         val latest: ScoreSheet?,
         /** 每科联动开关（用户偏好，不是记录数据）。 */
         val linked: Map<Subject, Boolean>,
         val assessment: Assessment?,
         val trend: List<Stats.TrendPoint>,
+        /** 六科单科统计（默认含小测）。 */
+        val subjectStats: Map<Subject, Stats.SubjectSummary>,
+        /** 六科单科统计（只完整考试）。 */
+        val subjectStatsComplete: Map<Subject, Stats.SubjectSummary>,
+        /** 首页洞察：本次变化 / 长期短板。 */
+        val insight: Insights.Insight,
+        /** 目标阶梯：已过 / 目标 / 下一档。 */
+        val ladder: ScoreEngine.TargetLadder?,
         val streak: Int,
         val examDate: LocalDate,
         val daysLeft: Long,
@@ -46,8 +55,9 @@ public object ScoreService {
         // sortedBy 是稳定排序：同一天的多条记录保持"先记的在前"
         val sheets = data.sheets.mapNotNull { it.toDomain() }.sortedBy { it.date }
         val complete = sheets.filter { it.isComplete }
-        val incomplete = sheets.filterNot { it.isComplete }.asReversed()
+        val partial = sheets.filterNot { it.isComplete }.asReversed()
         val latest = complete.lastOrNull()
+        val assessment = latest?.let { ScoreEngine.assess(it, lines, basis) }
         val examDate = runCatching { LocalDate.parse(data.settings.examDate) }
             .getOrDefault(LocalDate.of(today.year + 1, 6, 7))
         return Snapshot(
@@ -56,11 +66,19 @@ public object ScoreService {
             basis = basis,
             sheets = sheets,
             complete = complete,
-            incomplete = incomplete,
+            partial = partial,
             latest = latest,
             linked = data.settings.linked.toLinked(),
-            assessment = latest?.let { ScoreEngine.assess(it, lines, basis) },
+            assessment = assessment,
             trend = Stats.trend(sheets, lines, basis),
+            subjectStats = Subject.ORDER.associateWith { subject ->
+                Stats.subjectSummary(sheets, subject, basis)
+            },
+            subjectStatsComplete = Subject.ORDER.associateWith { subject ->
+                Stats.subjectSummary(sheets, subject, basis, completeOnly = true)
+            },
+            insight = Insights.build(sheets, lines, basis),
+            ladder = latest?.let { ScoreEngine.ladder(lines, it.total(basis)) },
             streak = Stats.streakDays(sheets, today),
             examDate = examDate,
             daysLeft = Stats.daysUntil(today, examDate),

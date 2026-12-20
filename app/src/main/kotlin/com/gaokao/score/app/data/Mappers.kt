@@ -17,10 +17,16 @@ public fun ScoreSheet.toDto(): SheetDto = SheetDto(
     date = date.toString(),
     scores = Subject.values().mapNotNull { subject ->
         scores[subject]?.let { s ->
-            SubjectScoreDto(subject = s.subject.name, raw = s.raw, assigned = s.assigned)
+            SubjectScoreDto(
+                subject = s.subject.name,
+                raw = s.raw,
+                assigned = s.assigned,
+                rank = s.rank,
+            )
         }
     },
     note = note,
+    totalRank = totalRank,
 )
 
 public fun SheetDto.toDomain(): ScoreSheet? {
@@ -29,9 +35,24 @@ public fun SheetDto.toDomain(): ScoreSheet? {
         val subject = subjectOrNull(dto.subject) ?: return@mapNotNull null
         // 卷面、赋分都空 = 这一科没填，不是"0 分"，不要塞进记录里
         if (dto.raw == null && dto.assigned == null) return@mapNotNull null
-        runCatching { SubjectScore(subject, dto.raw, dto.assigned) }.getOrNull()
+        runCatching {
+            SubjectScore(
+                subject = subject,
+                raw = dto.raw,
+                assigned = dto.assigned,
+                // 排名非法（<=0）时只丢弃排名，不丢这一科的分数。
+                rank = dto.rank?.takeIf { it >= 1 },
+            )
+        }.getOrNull()
     }.associateBy { it.subject }
-    return ScoreSheet(id = id, date = date, scores = map, note = note)
+    return ScoreSheet(
+        id = id,
+        date = date,
+        scores = map,
+        note = note,
+        // 同理：总分排名非法时只丢排名，不让整条记录解析失败。
+        totalRank = totalRank?.takeIf { it >= 1 },
+    )
 }
 
 public fun ScoreLine.toDto(): LineDto = LineDto(

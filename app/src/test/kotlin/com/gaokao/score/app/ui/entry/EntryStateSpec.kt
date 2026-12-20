@@ -37,6 +37,7 @@ public object EntryStateSpec {
         dateSwitch()
         loadSaved()
         newRecord()
+        ranksAndReuse()
         seed()
         observability()
         slots()
@@ -152,6 +153,8 @@ public object EntryStateSpec {
         draft.setValue(rawKey(Subject.CHINESE), 100)
         draft.setValue(rawKey(Subject.MATH), 120)
         draft.setValue(rawKey(Subject.ENGLISH), 110)
+        draft.setRank(Subject.CHINESE, 12)
+        draft.updateTotalRank(120)
         val partial = draft.toSheet()
         expectEq("半条-可落库", true, partial != null)
         expectEq("半条-未完成", false, draft.isComplete())
@@ -163,6 +166,8 @@ public object EntryStateSpec {
         expect("换日期-换新 id", draft.id != oldId) { draft.id }
         expectEq("换日期-新日期", "2026-11-10", draft.dateIso)
         expectEq("换日期-清空值", false, draft.hasAnyValue())
+        expectEq("换日期-清空单科排名", null, draft.rankOf(Subject.CHINESE))
+        expectEq("换日期-清空总分排名", null, draft.totalRank)
         expectEq("换日期-未落库", false, draft.persisted)
         // 旧稿（已经交给 AppRoot 落库）的日期没被改
         expectEq("换日期-旧稿日期不变", today, partial?.date)
@@ -186,11 +191,12 @@ public object EntryStateSpec {
             id = "saved-1",
             date = LocalDate.of(2026, 11, 10),
             scores = mapOf(
-                Subject.CHINESE to SubjectScore(Subject.CHINESE, 103),
+                Subject.CHINESE to SubjectScore(Subject.CHINESE, 103, rank = 12),
                 Subject.MATH to SubjectScore(Subject.MATH, 62),
                 // 只填了赋分没填卷面的科目（联动关掉时可能出现）
                 Subject.CHEMISTRY to SubjectScore(Subject.CHEMISTRY, null, 87),
             ),
+            totalRank = 120,
         )
         val draft = EntryDraftState.empty(today)
         draft.loadSheet(sheet)
@@ -203,12 +209,16 @@ public object EntryStateSpec {
         expectEq("载入-已落库", true, draft.persisted)
         // 联动是偏好，不随记录走
         expectEq("载入-联动不变", true, draft.isLinked(Subject.GEOGRAPHY))
+        expectEq("载入-单科排名", 12, draft.rankOf(Subject.CHINESE))
+        expectEq("载入-总分排名", 120, draft.totalRank)
 
         // 载入后原样存回去：不能把"只填了赋分"的科目丢掉
         val back = draft.toSheet()
         expectEq("载入-回写赋分", 87, back?.scores?.get(Subject.CHEMISTRY)?.assigned)
         expectEq("载入-回写卷面为空", null, back?.scores?.get(Subject.CHEMISTRY)?.raw)
         expectEq("载入-回写未完成", false, back?.isComplete)
+        expectEq("载入-回写单科排名", 12, back?.scoreOf(Subject.CHINESE)?.rank)
+        expectEq("载入-回写总分排名", 120, back?.totalRank)
     }
 
     private fun newRecord() {
@@ -216,10 +226,14 @@ public object EntryStateSpec {
         val draft = EntryDraftState.empty(today)
         val oldId = draft.id
         Subject.ORDER.forEach { draft.setValue(rawKey(it), 88) }
+        draft.setRank(Subject.CHINESE, 12)
+        draft.updateTotalRank(120)
         draft.setLinked(Subject.CHEMISTRY, false)
         draft.startNew(today.toString())
         expect("新记录-换 id", draft.id != oldId) { draft.id }
         expectEq("新记录-清空", false, draft.hasAnyValue())
+        expectEq("新记录-清空单科排名", null, draft.rankOf(Subject.CHINESE))
+        expectEq("新记录-清空总分排名", null, draft.totalRank)
         expectEq("新记录-未完成", false, draft.isComplete())
         expectEq("新记录-沿用传入日期", today, LocalDate.parse(draft.dateIso))
         expectEq("新记录-联动保留", false, draft.isLinked(Subject.CHEMISTRY))
@@ -230,6 +244,48 @@ public object EntryStateSpec {
         val older = EntryDraftState.empty(LocalDate.of(2026, 11, 10))
         older.startNew("2026-11-10")
         expectEq("新记录-补旧日期", LocalDate.of(2026, 11, 10), LocalDate.parse(older.dateIso))
+    }
+
+    /** 排名与“沿用上次六科”：只复制分数，不复制日期/排名/备注。 */
+    private fun ranksAndReuse() {
+        val today = LocalDate.of(2026, 12, 6)
+        val draft = EntryDraftState.empty(today)
+        draft.setValue(rawKey(Subject.CHINESE), 100)
+        draft.setRank(Subject.CHINESE, 12)
+        draft.setRank(Subject.MATH, 0)
+        draft.updateTotalRank(120)
+        val sheet = draft.toSheet()
+        expectEq("排名-单科写入", 12, sheet?.scoreOf(Subject.CHINESE)?.rank)
+        expectEq("排名-0 被忽略", null, draft.rankOf(Subject.MATH))
+        expectEq("排名-总分写入", 120, sheet?.totalRank)
+
+        val last = ScoreSheet.of(
+            id = "last-complete",
+            date = LocalDate.of(2026, 11, 26),
+            raws = Subject.ORDER.associateWith { 90 },
+            assigned = mapOf(Subject.CHEMISTRY to 91, Subject.GEOGRAPHY to 92),
+            note = "上次备注",
+            ranks = mapOf(Subject.CHINESE to 12),
+            totalRank = 120,
+        )
+        val fresh = EntryDraftState.empty(today)
+        val before = fresh.revision
+        fresh.reuseFrom(last)
+        expectEq("沿用-完成", true, fresh.isComplete())
+        expectEq("沿用-六科卷面", 90, fresh.rawOf(Subject.CHINESE))
+        expectEq("沿用-化地赋分", 91, fresh.assignedOf(Subject.CHEMISTRY))
+        expectEq("沿用-不复制单科排名", null, fresh.rankOf(Subject.CHINESE))
+        expectEq("沿用-不复制总分排名", null, fresh.totalRank)
+        expectEq("沿用-不复制日期", today.toString(), fresh.dateIso)
+        expectEq("沿用-不复制备注", "", fresh.toSheet()?.note)
+        expect("沿用-触发自动保存", fresh.revision > before)
+        expectEq("沿用-未落库", false, fresh.persisted)
+
+        // 已有内容时不能覆盖
+        val dirty = EntryDraftState.empty(today)
+        dirty.setValue(rawKey(Subject.CHINESE), 50)
+        dirty.reuseFrom(last)
+        expectEq("沿用-不覆盖已有输入", 50, dirty.rawOf(Subject.CHINESE))
     }
 
     private fun seed() {

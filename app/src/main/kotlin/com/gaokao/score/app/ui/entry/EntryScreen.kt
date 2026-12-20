@@ -30,8 +30,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.components.PageDots
 import com.gaokao.score.app.ui.components.formatDelta
 import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.app.ui.tap
@@ -121,12 +124,16 @@ internal fun EntryScreen(
     onNewRecord: () -> Unit,
     onDateChange: (String) -> Unit,
     onLinkedChange: (Subject, Boolean) -> Unit,
+    onReuseLast: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(pageCount = { Subject.ORDER.size })
+    val pagerState = rememberPagerState(
+        pageCount = { if (draft.isComplete()) Subject.ORDER.size + 1 else Subject.ORDER.size },
+    )
     var showDatePicker by remember { mutableStateOf(false) }
     var keypadTarget by remember { mutableStateOf<FieldKey?>(null) }
+    var rankTarget by remember { mutableStateOf<RankTarget?>(null) }
     var shakeSubject by remember { mutableStateOf<Subject?>(null) }
     var shakeToken by remember { mutableIntStateOf(0) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
@@ -144,7 +151,21 @@ internal fun EntryScreen(
     val date = remember(draft.dateIso) {
         runCatching { LocalDate.parse(draft.dateIso) }.getOrNull() ?: LocalDate.now()
     }
-    val filled = Subject.ORDER.map { draft.rawOf(it) != null }
+    val labels = Subject.ORDER.map { it.label } +
+        if (draft.isComplete()) listOf("总分排名") else emptyList()
+    val dotFilled = Subject.ORDER.map {
+        draft.rawOf(it) != null || draft.assignedOf(it) != null
+    } +
+        if (draft.isComplete()) listOf(true) else emptyList()
+    val currentPage = pagerState.currentPage.coerceIn(0, labels.lastIndex)
+    val canReuse = !draft.persisted && !draft.hasAnyValue() && snapshot.latest != null
+
+    // 清空任一科后第 7 页会收起：别让 pager 停在一个已经不存在的页上。
+    LaunchedEffect(draft.isComplete()) {
+        if (!draft.isComplete() && pagerState.currentPage >= Subject.ORDER.size) {
+            pagerState.scrollToPage(Subject.ORDER.size - 1)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -160,10 +181,10 @@ internal fun EntryScreen(
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
-                // 半条也会自动落库，所以这里分两档：填满=已自动记录，没填满=已自动保存（未完成）
+                // 半条也会自动落库，所以这里分两档：填满=已自动记录，没填满=已保存 N/6 科
                 val status = when {
                     draft.isComplete() -> "已自动记录"
-                    draft.hasAnyValue() -> "已自动保存（未完成）"
+                    draft.hasAnyValue() -> "已保存 ${draft.enteredCount()}/6 科"
                     else -> null
                 }
                 if (status != null) {
@@ -199,22 +220,46 @@ internal fun EntryScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "第 ${pagerState.currentPage + 1}/${Subject.ORDER.size} 科",
+                    text = if (currentPage < Subject.ORDER.size) {
+                        "第 ${currentPage + 1}/${Subject.ORDER.size} 科"
+                    } else {
+                        "总分排名"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
+            // 未保存的新稿且库里已有完整考试时，给一个显式的“沿用上次六科”。
+            // 只复制分数；点完 AppRoot 会立刻新建记录并给几秒撤销。
+            if (canReuse) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    AssistChip(
+                        onClick = onReuseLast,
+                        label = { Text("沿用上次六科") },
+                    )
+                }
+            }
+
             // ---------- 科目点栏 ----------
-            SubjectDots(
-                subjects = Subject.ORDER,
-                current = pagerState.currentPage,
-                filled = filled,
-                onJump = { index -> scope.launch { pagerState.animateScrollToPage(index) } },
+            PageDots(
+                labels = labels,
+                current = currentPage,
+                filled = dotFilled,
+                onJump = { index ->
+                    scope.launch { pagerState.animateScrollToPage(index.coerceIn(0, labels.lastIndex)) }
+                },
                 onPreview = { index ->
                     // 长按拖动时卡片实时跟手：每次都开一个 scrollToPage，旧的取消掉
                     previewJob?.cancel()
-                    previewJob = scope.launch { pagerState.scrollToPage(index) }
+                    previewJob = scope.launch {
+                        pagerState.scrollToPage(index.coerceIn(0, labels.lastIndex))
+                    }
                 },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
@@ -228,17 +273,35 @@ internal fun EntryScreen(
                 contentPadding = PaddingValues(horizontal = PagePeek, vertical = 6.dp),
                 pageSpacing = PageGap,
             ) { index ->
-                SubjectCard(
-                    subject = Subject.ORDER[index],
-                    pageIndex = index,
-                    pagerState = pagerState,
-                    draft = draft,
-                    snapshot = snapshot,
-                    shakeSubject = shakeSubject,
-                    shakeToken = shakeToken,
-                    onOpenKeypad = { key -> keypadTarget = key },
-                    onLinkedChange = onLinkedChange,
-                )
+                if (index < Subject.ORDER.size) {
+                    SubjectCard(
+                        subject = Subject.ORDER[index],
+                        pageIndex = index,
+                        pagerState = pagerState,
+                        draft = draft,
+                        snapshot = snapshot,
+                        shakeSubject = shakeSubject,
+                        shakeToken = shakeToken,
+                        onOpenKeypad = { key ->
+                            rankTarget = null
+                            keypadTarget = key
+                        },
+                        onLinkedChange = onLinkedChange,
+                        onOpenRank = { subject ->
+                            keypadTarget = null
+                            rankTarget = RankTarget(subject)
+                        },
+                    )
+                } else {
+                    TotalRankPage(
+                        draft = draft,
+                        snapshot = snapshot,
+                        onOpenRank = {
+                            keypadTarget = null
+                            rankTarget = RankTarget(null)
+                        },
+                    )
+                }
             }
 
             Text(
@@ -315,8 +378,39 @@ internal fun EntryScreen(
                 )
             }
         }
+
+        // ---------- 排名数字键盘 ----------
+        val rank = rankTarget
+        AnimatedVisibility(
+            visible = rank != null,
+            enter = slideInVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
+                fadeIn(animationSpec = tween(motionDuration(Motion.Fast))),
+            exit = slideOutVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
+                fadeOut(animationSpec = tween(motionDuration(Motion.Fast))),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            if (rank != null) {
+                val subject = rank.subject
+                NumberPad(
+                    title = if (subject == null) "总分排名" else "${subject.label} · 排名",
+                    subtitle = "填 1–99999，留空表示不填；不记总人数",
+                    range = 1..99999,
+                    initial = if (subject == null) draft.totalRank else draft.rankOf(subject),
+                    onConfirm = { value ->
+                        if (subject == null) draft.updateTotalRank(value) else draft.setRank(subject, value)
+                        rankTarget = null
+                    },
+                    onDismiss = { rankTarget = null },
+                )
+            }
+        }
     }
 }
+
+/** 排名弹窗的目标：subject 为 null 表示总分排名。 */
+private data class RankTarget(val subject: Subject?)
 
 @Composable
 private fun SubjectCard(
@@ -329,6 +423,7 @@ private fun SubjectCard(
     shakeToken: Int,
     onOpenKeypad: (FieldKey) -> Unit,
     onLinkedChange: (Subject, Boolean) -> Unit,
+    onOpenRank: (Subject) -> Unit,
 ) {
     val density = LocalDensity.current
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -474,7 +569,12 @@ private fun SubjectCard(
 
                 // ---------- 底部：目标线差距 ----------
                 Spacer(Modifier.height(6.dp))
-                GapFooter(subject = subject, draft = draft, snapshot = snapshot)
+                GapFooter(
+                    subject = subject,
+                    draft = draft,
+                    snapshot = snapshot,
+                    onOpenRank = { onOpenRank(subject) },
+                )
             }
 
             // 邻卡变淡：和卡片同色的半透明遮罩，覆盖在内容之上。
@@ -541,6 +641,7 @@ private fun GapFooter(
     subject: Subject,
     draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
+    onOpenRank: () -> Unit,
 ) {
     val basis = snapshot.basis
     val line = snapshot.assessment?.targetLine
@@ -574,6 +675,12 @@ private fun GapFooter(
                     gapColor(comparison.direction, comparison.level)
                 },
             )
+            Spacer(Modifier.weight(1f))
+            RankChip(
+                label = draft.rankOf(subject)?.let { "排名 $it" } ?: "排名 —",
+                onClick = onOpenRank,
+                enabled = draft.rawOf(subject) != null || draft.assignedOf(subject) != null,
+            )
         }
         if (subject.hasAssigned) {
             val raw = draft.rawOf(subject)
@@ -594,6 +701,100 @@ private fun GapFooter(
             )
         }
     }
+}
+
+/** 录入页第 7 页：六科齐全后的总结 + 总分排名入口。 */
+@Composable
+private fun TotalRankPage(
+    draft: EntryDraftState,
+    snapshot: ScoreService.Snapshot,
+    onOpenRank: () -> Unit,
+) {
+    val sheet = draft.toSheet()
+    val total = sheet?.total(snapshot.basis) ?: 0
+    val target = ScoreEngine.pickTargetLine(snapshot.lines, total)
+    val delta = target?.let { it.total - total }
+    Card(
+        modifier = Modifier.fillMaxSize(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("六科已填完", style = MaterialTheme.typography.titleLarge)
+            }
+            Text(
+                text = "总分 $total / 750（${snapshot.basis.label}口径）",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            )
+            if (target != null) {
+                Text(
+                    text = "目标：${target.total} 分 · ${target.label}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = formatDelta(delta),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = gapColor(
+                        direction = ScoreEngine.directionOf(delta ?: 0),
+                        level = ScoreEngine.levelOf(delta ?: 0, Subject.TOTAL_FULL_SCORE),
+                    ),
+                )
+            } else {
+                Text(
+                    text = "已跨过最高档",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "总分排名",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                RankChip(
+                    label = draft.totalRank?.let { "排名 $it" } ?: "排名 —",
+                    onClick = onOpenRank,
+                )
+            }
+            Text(
+                text = "排名只记名次，不记总人数。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankChip(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    AssistChip(
+        onClick = onClick,
+        enabled = enabled,
+        label = { Text(label) },
+    )
 }
 
 @Composable

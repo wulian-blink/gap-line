@@ -7,8 +7,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CACHE="${CACHE:-$HOME/.cache/gaokao-typecheck}"
 OUT="${OUT:-$CACHE/out-entrycheck}"
 
-COMPILER_CP="$CACHE/kotlin-compiler.jar:$CACHE/libs-android-stdlib.jar:$CACHE/coroutines-core.jar:$CACHE/reflect.jar:$CACHE/script-runtime.jar:$CACHE/trove4j.jar:$CACHE/annotations.jar"
-LIBS_CP="$CACHE/android.jar:$CACHE/libs-android-stdlib.jar:$CACHE/coroutines-core.jar:$(ls "$CACHE"/libs/*.jar | tr '\n' ':')"
+KOTLIN_VERSION="2.5.0"
+COROUTINES_VERSION="1.11.0"
+COMPILER_CP="$CACHE/kotlin-compiler-$KOTLIN_VERSION.jar:$CACHE/kotlin-stdlib-$KOTLIN_VERSION.jar:$CACHE/kotlinx-coroutines-core-jvm-$COROUTINES_VERSION.jar:$CACHE/kotlin-reflect-$KOTLIN_VERSION.jar:$CACHE/kotlin-script-runtime-$KOTLIN_VERSION.jar:$CACHE/trove4j.jar:$CACHE/annotations.jar"
+LIBS_CP="$CACHE/android-37.1.jar:$CACHE/kotlin-stdlib-$KOTLIN_VERSION.jar:$CACHE/kotlinx-coroutines-core-jvm-$COROUTINES_VERSION.jar:$(ls "$CACHE"/libs/*.jar | tr '\n' ':')"
 LIBS_CP="${LIBS_CP%:}"
 
 kc() { java -Xmx2g -cp "$COMPILER_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "$@"; }
