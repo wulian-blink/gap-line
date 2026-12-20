@@ -14,3 +14,6 @@ public fun formatDelta(delta: Int?): String = when {
     delta < 0 -> "超出 ${-delta}"
     else -> "持平"
 }
+
+/** 带符号的分数变化：+8 / -30 / 0。 */
+public fun formatSigned(value: Int): String = if (value > 0) "+$value" else value.toString()

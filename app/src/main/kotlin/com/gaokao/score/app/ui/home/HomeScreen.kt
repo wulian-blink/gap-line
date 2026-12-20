@@ -11,9 +11,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -25,9 +30,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,7 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
+import com.gaokao.score.app.ui.components.PageDots
+import com.gaokao.score.app.ui.components.Sparkline
 import com.gaokao.score.app.ui.components.SubjectGapRow
+import com.gaokao.score.app.ui.components.gapScalePercent
 import com.gaokao.score.app.ui.effects
 import com.gaokao.score.app.ui.spatial
 import com.gaokao.score.app.ui.theme.Spacing
@@ -45,47 +59,124 @@ import com.gaokao.score.core.Assessment
 import com.gaokao.score.core.Direction
 import com.gaokao.score.core.Level
 import com.gaokao.score.core.ScoreBasis
+import com.gaokao.score.core.ScoreEngine
+import com.gaokao.score.core.Subject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
-/** 卡片内部的层间距：比 Spacing.CardInner 细，用来分开"标题 / 数字 / 说明"这三层。 */
+/** 卡片内部的层间距。 */
 private val InnerGap = 8.dp
 
-/** 标题与它的副标题之间：这两行是一组，别用 InnerGap 拉开。 */
+/** 标题与副标题之间。 */
 private val TightGap = 4.dp
 
-/** 总分进度条高度。8dp 是 M3 里"能看清比例、又不至于像加载条"的那一档。 */
+/** 总分进度条高度。 */
 private val ProgressHeight = 8.dp
 
-/** 状态胶囊的内边距：横向比卡片内边距小一号，胶囊才不会显得空。 */
+/** 状态胶囊的内边距。 */
 private val PillPaddingH = 12.dp
 private val PillPaddingV = 6.dp
 
-/** 主视图：只盯一个目标线 + 分科差距。 */
+/** 首页的 7 个 scope：0 = 总分，1..6 = 六科。 */
+private val ScopeLabels: List<String> = listOf("总分") + Subject.ORDER.map { it.label }
+
+/** 首页：总分 + 6 科的“现在”视图，点状二级页左右切换。 */
 @Composable
 public fun HomeScreen(
     snapshot: ScoreService.Snapshot,
+    scope: Int,
+    onScopeChange: (Int) -> Unit,
     onAddRecord: () -> Unit,
+    onOpenTrend: () -> Unit,
     modifier: Modifier = Modifier,
+) {
+    val safeScope = scope.coerceIn(0, ScopeLabels.lastIndex)
+    val pagerState = rememberPagerState(initialPage = safeScope, pageCount = { ScopeLabels.size })
+    val coroutine = rememberCoroutineScope()
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { onScopeChange(it) }
+    }
+    LaunchedEffect(safeScope) {
+        if (pagerState.currentPage != safeScope && pagerState.settledPage != safeScope) {
+            pagerState.animateScrollToPage(safeScope)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        HomeHeader(
+            daysLeft = snapshot.daysLeft,
+            streak = snapshot.streak,
+            modifier = Modifier.padding(
+                start = Spacing.Page,
+                end = Spacing.Page,
+                top = Spacing.Page,
+                bottom = 4.dp,
+            ),
+        )
+        PageDots(
+            labels = ScopeLabels,
+            current = pagerState.currentPage.coerceIn(0, ScopeLabels.lastIndex),
+            onJump = { index -> coroutine.launch { pagerState.animateScrollToPage(index) } },
+            onPreview = { index ->
+                previewJob?.cancel()
+                previewJob = coroutine.launch { pagerState.scrollToPage(index) }
+            },
+            modifier = Modifier.padding(horizontal = Spacing.Page),
+        )
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            beyondViewportPageCount = 0,
+        ) { index ->
+            if (index == 0) {
+                HomeTotalPage(
+                    snapshot = snapshot,
+                    onAddRecord = onAddRecord,
+                    onOpenSubject = { subject ->
+                        val target = Subject.ORDER.indexOf(subject) + 1
+                        if (target > 0) {
+                            coroutine.launch { pagerState.animateScrollToPage(target) }
+                        }
+                    },
+                )
+            } else {
+                HomeSubjectPage(
+                    snapshot = snapshot,
+                    subject = Subject.ORDER[index - 1],
+                    onOpenTrend = onOpenTrend,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTotalPage(
+    snapshot: ScoreService.Snapshot,
+    onAddRecord: () -> Unit,
+    onOpenSubject: (Subject) -> Unit,
 ) {
     val assessment = snapshot.assessment
     val latest = snapshot.latest
-
     Column(
-        modifier = modifier
+        modifier = Modifier
+            .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(Spacing.Page),
         verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
     ) {
-        HomeHeader(daysLeft = snapshot.daysLeft, streak = snapshot.streak)
-
-        // 一条完整记录都没有时，整页只剩"请你记一次"这一件事。
         if (assessment == null || latest == null) {
-            EmptyCard(onAddRecord = onAddRecord)
+            EmptyCard(onAddRecord = onAddRecord, partialCount = snapshot.partial.size)
             return@Column
         }
 
         TargetCard(assessment = assessment, snapshot = snapshot)
-        SubjectGapCard(assessment = assessment)
-        EncouragementBlock(snapshot = snapshot)
+        InsightBlock(snapshot = snapshot)
+        SubjectGapCard(assessment = assessment, snapshot = snapshot, onOpenSubject = onOpenSubject)
 
         if (snapshot.basis == ScoreBasis.RAW) {
             Text(
@@ -97,18 +188,160 @@ public fun HomeScreen(
     }
 }
 
-/**
- * 顶栏：左边是倒计时，右边是连续记录。
- *
- * 以前这两件事都是 titleMedium / bodyMedium 的小字，挤在一行里谁也读不出来。
- * "还有多少天"是这个 App 最该被看见的数字，所以给它大字号 + 主色；
- * "连续记录"是状态，做成胶囊放在右边，扫一眼就有，不抢位置。
- */
 @Composable
-private fun HomeHeader(daysLeft: Long, streak: Int) {
+private fun HomeSubjectPage(
+    snapshot: ScoreService.Snapshot,
+    subject: Subject,
+    onOpenTrend: () -> Unit,
+) {
+    val summary = snapshot.subjectStats[subject]
+    val latest = summary?.latest
+    val targetLine = snapshot.assessment?.targetLine
+    val target = targetLine?.targetOf(subject, snapshot.basis)
+    val comparison = latest?.let {
+        ScoreEngine.compareSubject(subject, it.value, targetLine, snapshot.basis)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(Spacing.Page),
+        verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
+    ) {
+        HomeCard {
+            Column(verticalArrangement = Arrangement.spacedBy(InnerGap)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = subject.label,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "满分 ${subject.fullScore}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (latest != null && !latest.complete) {
+                        Tag("小测")
+                    }
+                }
+
+                if (latest == null) {
+                    Text(
+                        text = "这一科还没有记录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val scoreColor = if (comparison != null && comparison.hasTarget) {
+                        gapColor(comparison.direction, comparison.level)
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = latest.value.toString(),
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = scoreColor,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(TightGap)) {
+                            Text(
+                                text = latest.date.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            summary.latestDelta?.let { delta ->
+                                Text(
+                                    text = "较上次 ${formatSigned(delta)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = deltaColor(delta),
+                                )
+                            }
+                        }
+                    }
+
+                    if (comparison != null && comparison.hasTarget) {
+                        SubjectGapRow(
+                            item = comparison,
+                            showLabel = false,
+                            scalePercent = null,
+                        )
+                    } else {
+                        Text(
+                            text = "还没有六科完整成绩，暂时没有目标线。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    summary.latestRank?.let { rank ->
+                        Text(
+                            text = "排名 $rank",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        val points = summary?.points.orEmpty()
+        if (points.isNotEmpty()) {
+            HomeCard {
+                Column(verticalArrangement = Arrangement.spacedBy(InnerGap)) {
+                    Text(
+                        text = "最近 3 次",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val recent = points.takeLast(3)
+                    Sparkline(
+                        values = recent.map { it.value },
+                        target = target,
+                        description = "最近 ${recent.size} 次 ${recent.joinToString("、") { it.value.toString() }} 分",
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        recent.forEach { point ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = point.value.toString(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = point.date.toString().takeLast(5),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onOpenTrend) { Text("看完整趋势") }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeader(daysLeft: Long, streak: Int, modifier: Modifier = Modifier) {
     val countdown = countdownText(daysLeft)
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -118,11 +351,7 @@ private fun HomeHeader(daysLeft: Long, streak: Int) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // 数字和"天"按基线对齐：数字是 24sp、单位只有 14sp，
-            // 底对齐会让"天"掉到基线以下，看起来像下标。
             Row {
-                // 数字走 headlineSmall（tnum 已在 Typography 里开），
-                // 换天时宽度不跳，整块顶栏就不会跟着左右抖。
                 Text(
                     text = countdown.value,
                     style = MaterialTheme.typography.headlineSmall,
@@ -154,7 +383,6 @@ private fun HomeHeader(daysLeft: Long, streak: Int) {
     }
 }
 
-/** 倒计时的三段：还有 / 就是今天 / 已经过了。文案分开是因为大数字只该放数字。 */
 private data class CountdownText(
     val label: String,
     val value: String,
@@ -167,12 +395,6 @@ private fun countdownText(daysLeft: Long): CountdownText = when {
     else -> CountdownText("高考已过", (-daysLeft).toString(), "天")
 }
 
-/**
- * 这一页的卡片外壳。
- *
- * M3 Expressive 用色阶分层，不用阴影：卡片底 surfaceContainerLow 比页面背景（surface）深一档，
- * 层级就出来了；elevation 恒为 0，深色模式下也不会浮出一层灰雾。
- */
 @Composable
 private fun HomeCard(
     modifier: Modifier = Modifier,
@@ -192,14 +414,17 @@ private fun HomeCard(
     }
 }
 
-/** 空状态：还没有任何成绩时的唯一动作。 */
 @Composable
-private fun EmptyCard(onAddRecord: () -> Unit) {
+private fun EmptyCard(onAddRecord: () -> Unit, partialCount: Int) {
     HomeCard {
         Column(verticalArrangement = Arrangement.spacedBy(InnerGap)) {
-            Text("还没有成绩记录", style = MaterialTheme.typography.titleMedium)
+            Text("还没有六科完整成绩", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "记下第一次模考成绩，就能看到离目标线还差多少分。",
+                text = if (partialCount > 0) {
+                    "已有 $partialCount 条单科记录，左右滑动看单科；也可以先记一次完整考试。"
+                } else {
+                    "记下第一次完整模考成绩，就能看到离目标线还差多少。"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -208,7 +433,6 @@ private fun EmptyCard(onAddRecord: () -> Unit) {
     }
 }
 
-/** 目标卡：总分差是这一页的主角，其余信息都给它当注解。 */
 @Composable
 private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) {
     val target = assessment.targetLine
@@ -223,17 +447,20 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
     } else {
         gapColor(assessment.totalDirection, assessment.totalLevel)
     }
-    // 颜色跟着分数缓过去，比"红一下绿一下"的硬切更容易读。
-    // 颜色属于状态变化，用 effects（短 tween）；过冲的弹簧只留给位移和缩放。
     val headlineColor by animateColorAsState(
         targetValue = headlineColorTarget,
         animationSpec = effects<Color>(MotionTier.Fast),
         label = "headlineColor",
     )
-    // transitionSpec 不是 @Composable 上下文，动画规范必须先在组合里取好再传进去。
     val enterSpec = effects<Float>(MotionTier.Default)
     val exitSpec = effects<Float>(MotionTier.Fast)
     val scaleSpec = spatial<Float>(MotionTier.Default)
+
+    val ladderText = buildList {
+        snapshot.ladder?.achieved?.let { add("已过 ${it.total}") }
+        snapshot.ladder?.target?.let { add("目标 ${it.total}") }
+        snapshot.ladder?.next?.let { add("下一档 ${it.total}") }
+    }.joinToString(" · ")
 
     HomeCard {
         Column(verticalArrangement = Arrangement.spacedBy(InnerGap)) {
@@ -246,15 +473,19 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (ladderText.isNotBlank()) {
+                Text(
+                    text = ladderText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
-            // 数字换了要"交代一声"：旧的快速淡出，新的淡入 + 从 88% 放大到 100%。
-            // 用缩放而不是位移——这一行只有数字自己在变，整块位移会显得卡片在跳。
             AnimatedContent(
                 targetState = headline,
                 transitionSpec = {
-                    (
-                        fadeIn(enterSpec) + scaleIn(scaleSpec, initialScale = 0.88f)
-                        ).togetherWith(fadeOut(exitSpec))
+                    (fadeIn(enterSpec) + scaleIn(scaleSpec, initialScale = 0.88f))
+                        .togetherWith(fadeOut(exitSpec))
                 },
                 label = "totalDelta",
             ) { text ->
@@ -271,6 +502,13 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            snapshot.latest?.totalRank?.let { rank ->
+                Text(
+                    text = "总分排名 $rank",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             val progressTarget = remember(assessment.actualTotal, target?.total) {
                 if (target != null && target.total > 0) {
@@ -292,8 +530,6 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
                 color = headlineColor,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 strokeCap = StrokeCap.Round,
-                // 默认会在轨道末端留一道缝、再点一个停止圆点；这里要的是一条干净的圆头条，
-                // 所以把缝收成 0、不画停止点（圆角由 strokeCap 负责）。
                 gapSize = 0.dp,
                 drawStopIndicator = {},
             )
@@ -301,10 +537,66 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
     }
 }
 
-/** 分科差距：六行比例条，一眼看出哪一科欠得最多。 */
 @Composable
-private fun SubjectGapCard(assessment: Assessment) {
+private fun InsightBlock(snapshot: ScoreService.Snapshot) {
+    val assessment = snapshot.assessment ?: return
+    val insight = snapshot.insight
+    val lines = mutableListOf<String>()
+    val improvement = snapshot.improvement
+    lines += when {
+        improvement == null -> "这是第一条完整记录，起点已经记下了。"
+        improvement > 0 -> "比上次涨了 $improvement 分，保持这个势头。"
+        improvement < 0 -> "这次比上次低 ${-improvement} 分，别慌，先看波动科目。"
+        else -> "和上次持平，稳住就是进步。"
+    }
+    if (insight.movers.isNotEmpty()) {
+        lines += "本次变化：" + insight.movers.joinToString("、") {
+            "${it.subject.label} ${formatSigned(it.delta)}"
+        }
+    }
+    val weak = insight.weak
+    if (weak != null) {
+        val plateau = insight.plateau.firstOrNull { it.subject == weak.subject }
+        val suffix = if (plateau != null) {
+            "；近三次 ${plateau.values.joinToString("→")}，基本没动"
+        } else {
+            ""
+        }
+        lines += "长期短板：${weak.subject.label} ${weak.actual}/${weak.target ?: "—"}，" +
+            "还差 ${weak.delta ?: 0} 分$suffix"
+    }
+    assessment.strongSubjects.firstOrNull()?.let { strong ->
+        lines += "加分项：${strong.subject.label} 已超出目标 ${-(strong.delta ?: 0)} 分"
+    }
+    if (snapshot.streak >= 2) {
+        lines += "已连续记录 ${snapshot.streak} 天"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(Spacing.CardInner),
+            verticalArrangement = Arrangement.spacedBy(TightGap),
+        ) {
+            lines.forEach { line ->
+                Text(text = line, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubjectGapCard(
+    assessment: Assessment,
+    snapshot: ScoreService.Snapshot,
+    onOpenSubject: (Subject) -> Unit,
+) {
     val target = assessment.targetLine
+    val scale = gapScalePercent(assessment.subjects)
     HomeCard {
         Column(verticalArrangement = Arrangement.spacedBy(TightGap)) {
             Text(
@@ -312,17 +604,22 @@ private fun SubjectGapCard(assessment: Assessment) {
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (target != null) {
-                Text(
-                    text = "目标线分科：${target.label}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = "基于最近一次六科完整记录" + (target?.let { " · 目标线：${it.label}" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             assessment.subjects.forEachIndexed { index, item ->
-                SubjectGapRow(item = item)
-                // 分隔线用 outlineVariant：它是 M3 专门给"细分隔"的那一档，
-                // surfaceVariant 现在承担的是容器色，画线会太实。
+                val latestSubject = snapshot.subjectStats[item.subject]?.latest
+                val latestCompleteDate = snapshot.latest?.date
+                val newerQuiz = latestSubject != null && !latestSubject.complete &&
+                    (latestCompleteDate == null || latestSubject.date >= latestCompleteDate)
+                SubjectGapRow(
+                    item = item,
+                    scalePercent = scale,
+                    newerQuiz = newerQuiz,
+                    onClick = { onOpenSubject(item.subject) },
+                )
                 if (index != assessment.subjects.lastIndex) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -331,56 +628,32 @@ private fun SubjectGapCard(assessment: Assessment) {
     }
 }
 
-/**
- * 一句鼓励/提醒的话。
- *
- * 这块是"提示"不是"可操作卡片"，所以用 Surface 而不是 Card：
- * 这样全页的 Card 都统一走 surfaceContainerLow 的色阶分层，
- * 只有这句话用 primaryContainer 做唯一的强调色块。
- */
 @Composable
-private fun EncouragementBlock(snapshot: ScoreService.Snapshot) {
+private fun Tag(text: String) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
         Text(
-            text = encouragement(snapshot),
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(Spacing.CardInner),
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
 }
 
-/** 总分差文案：三档都要覆盖，0 是"正好压线"而不是"还差 0 分"。 */
 private fun deltaText(delta: Int): String = when {
     delta > 0 -> "还差 $delta 分"
     delta < 0 -> "超出 ${-delta} 分"
     else -> "正好压线"
 }
 
-/** 一句鼓励/提醒的话。 */
-private fun encouragement(snapshot: ScoreService.Snapshot): String {
-    val a = snapshot.assessment ?: return "先记一次成绩，我们一起看差距。"
-    val parts = mutableListOf<String>()
-    val improvement = snapshot.improvement
-    when {
-        improvement == null -> parts += "这是第一条记录，起点已经记下了。"
-        improvement > 0 -> parts += "比上次涨了 $improvement 分，保持这个势头！"
-        improvement < 0 -> parts += "这次比上次低 ${-improvement} 分，别慌，看看哪科掉了。"
-        else -> parts += "和上次持平，稳住就是进步。"
-    }
-    if (snapshot.streak >= 2) parts += "已连续记录 ${snapshot.streak} 天。"
-    val weak = a.subjects.filter { it.hasTarget && it.direction == Direction.GAP }
-        .maxByOrNull { it.delta ?: 0 }
-    if (weak != null && (weak.delta ?: 0) > 0) {
-        parts += "重点补：${weak.subject.label}（还差 ${weak.delta} 分）。"
-    }
-    val strong = a.strongSubjects.firstOrNull()
-    if (strong != null) {
-        parts += "${strong.subject.label} 已经超出目标 ${-(strong.delta ?: 0)} 分，是加分项。"
-    }
-    return parts.joinToString(" ")
+private fun formatSigned(value: Int): String = if (value > 0) "+$value" else value.toString()
+
+@Composable
+private fun deltaColor(delta: Int): Color = when {
+    delta > 0 -> MaterialTheme.colorScheme.primary
+    delta < 0 -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }

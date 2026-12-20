@@ -27,6 +27,22 @@ public object ScoreEngine {
     public fun highestAchievedLine(lines: List<ScoreLine>, total: Int): ScoreLine? =
         lines.filter { it.total <= total }.maxByOrNull { it.total }
 
+    /** 目标阶梯：已跨过的最高档、当前目标档、再下一档。 */
+    public data class TargetLadder(
+        public val achieved: ScoreLine?,
+        public val target: ScoreLine?,
+        public val next: ScoreLine?,
+    )
+
+    public fun ladder(lines: List<ScoreLine>, total: Int): TargetLadder {
+        val achieved = highestAchievedLine(lines, total)
+        val target = pickTargetLine(lines, total)
+        val next = target?.let { current ->
+            lines.filter { it.total > current.total }.minByOrNull { it.total }
+        }
+        return TargetLadder(achieved = achieved, target = target, next = next)
+    }
+
     /**
      * 由差值（目标 - 实际）算色阶深浅。用整数比较，避免浮点误差。
      */

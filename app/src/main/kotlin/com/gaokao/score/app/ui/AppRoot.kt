@@ -13,12 +13,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -63,7 +67,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 private enum class Tab(val label: String) {
-    Home("目标"),
+    Home("首页"),
     Trend("趋势"),
     Entry("录入"),
     Settings("设置"),
@@ -98,6 +102,8 @@ public fun AppRoot() {
     val scope = rememberCoroutineScope()
 
     var tab by rememberSaveable { mutableIntStateOf(Tab.Home.ordinal) }
+    // 首页/趋势共用的二级页 scope：0 = 总分，1..6 = 六科。切一级页不丢科目。
+    var selectedScope by rememberSaveable { mutableIntStateOf(0) }
     val draft = rememberSaveable(saver = EntryDraftState.Saver) {
         EntryDraftState.empty(LocalDate.now())
     }
@@ -107,6 +113,7 @@ public fun AppRoot() {
     // 录入页是否已经常驻进树里（见下面的 EntryHost）。
     var entryReady by rememberSaveable { mutableStateOf(false) }
     var widgetJob by remember { mutableStateOf<Job?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val snapshot = remember(data) { data?.let { ScoreService.build(it) } }
     val current = snapshot
@@ -171,6 +178,31 @@ public fun AppRoot() {
                 existing.copy(sheets = existing.sheets.filterNot { it.id in ids })
             }
             refreshWidget()
+        }
+    }
+
+    // 沿用上次六科：只复制分数，立刻按自动保存新建一条记录；底部给几秒撤销。
+    // 撤销只在“还是同一条、且用户没改过任何值”时生效，避免把改过的记录删掉。
+    val reuseLast: () -> Unit = {
+        val last = current?.latest
+        if (last != null && !draft.persisted && !draft.hasAnyValue()) {
+            draft.reuseFrom(last)
+            val newId = draft.id
+            val startRevision = draft.revision
+            scope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "已沿用上次六科并新建记录",
+                    actionLabel = "撤销",
+                    duration = SnackbarDuration.Short,
+                )
+                if (result == SnackbarResult.ActionPerformed &&
+                    draft.id == newId &&
+                    draft.revision == startRevision
+                ) {
+                    deleteSheets(setOf(newId))
+                    draft.startNew(draft.dateIso)
+                }
+            }
         }
     }
 
@@ -271,6 +303,7 @@ public fun AppRoot() {
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
                 Tab.entries.forEach { item ->
@@ -280,7 +313,7 @@ public fun AppRoot() {
                         icon = {
                             Icon(
                                 imageVector = when (item) {
-                                    Tab.Home -> Icons.Filled.Flag
+                                    Tab.Home -> Icons.Filled.Home
                                     Tab.Trend -> Icons.AutoMirrored.Filled.ShowChart
                                     Tab.Entry -> Icons.Filled.Edit
                                     Tab.Settings -> Icons.Filled.Settings
@@ -333,6 +366,7 @@ public fun AppRoot() {
                             },
                             onDateChange = changeDate,
                             onLinkedChange = changeLinked,
+                            onReuseLast = reuseLast,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -366,11 +400,16 @@ public fun AppRoot() {
                         when (currentTab) {
                             Tab.Home -> HomeScreen(
                                 snapshot = current,
+                                scope = selectedScope,
+                                onScopeChange = { selectedScope = it },
                                 onAddRecord = { switchTab(Tab.Entry.ordinal) },
+                                onOpenTrend = { switchTab(Tab.Trend.ordinal) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             Tab.Trend -> HistoryScreen(
                                 snapshot = current,
+                                scope = selectedScope,
+                                onScopeChange = { selectedScope = it },
                                 onOpenRecord = openRecord,
                                 onDeleteRecords = deleteRecords,
                                 modifier = Modifier.fillMaxSize(),

@@ -15,6 +15,8 @@ public data class SubjectScore(
     public val subject: Subject,
     public val raw: Int? = null,
     public val assigned: Int? = null,
+    /** 单科排名（1 起）。没有总人数，所以只存名次本身。 */
+    public val rank: Int? = null,
 ) {
     init {
         raw?.let {
@@ -31,6 +33,7 @@ public data class SubjectScore(
         require(raw != null || assigned != null) {
             "${subject.label} 卷面分与赋分不能都为空"
         }
+        rank?.let { require(it >= 1) { "${subject.label} 排名必须从 1 开始" } }
     }
 
     /** 按口径取值：赋分口径下若无赋分则回退原始分；两者都没有按 0 计（半条不参与比较）。 */
@@ -54,7 +57,12 @@ public data class ScoreSheet(
     public val date: LocalDate,
     public val scores: Map<Subject, SubjectScore>,
     public val note: String = "",
+    /** 总分排名（1 起）。只在六科完整时展示，未完整时保留但不参与分析。 */
+    public val totalRank: Int? = null,
 ) {
+    init {
+        totalRank?.let { require(it >= 1) { "总分排名必须从 1 开始" } }
+    }
     /**
      * 六科卷面分都填了才算一条完整记录。
      *
@@ -69,9 +77,21 @@ public data class ScoreSheet(
     public val filledCount: Int
         get() = Subject.ORDER.count { scores[it]?.raw != null }
 
+    /** 至少填了一科的科目数（只填赋分也算）。用于“已保存 N/6 科”的文案。 */
+    public val enteredCount: Int
+        get() = scores.size
+
+    /** 是否是一条有内容的记录（任意一科有分）。 */
+    public val hasAnyScore: Boolean
+        get() = scores.isNotEmpty()
+
     /** 按口径合成总分。缺失科目按 0 计，保证结果确定。 */
     public fun total(basis: ScoreBasis): Int =
         Subject.ORDER.sumOf { subject -> scores[subject]?.value(basis) ?: 0 }
+
+    /** 只有六科完整时才有总分；未完整记录返回 null，避免把半条当成 0 分算。 */
+    public fun totalOrNull(basis: ScoreBasis): Int? =
+        if (isComplete) total(basis) else null
 
     public fun scoreOf(subject: Subject): SubjectScore? = scores[subject]
 
@@ -91,13 +111,21 @@ public data class ScoreSheet(
             raws: Map<Subject, Int>,
             assigned: Map<Subject, Int> = emptyMap(),
             note: String = "",
+            ranks: Map<Subject, Int> = emptyMap(),
+            totalRank: Int? = null,
         ): ScoreSheet = ScoreSheet(
             id = id,
             date = date,
             scores = raws.mapValues { (subject, raw) ->
-                SubjectScore(subject = subject, raw = raw, assigned = assigned[subject])
+                SubjectScore(
+                    subject = subject,
+                    raw = raw,
+                    assigned = assigned[subject],
+                    rank = ranks[subject],
+                )
             },
             note = note,
+            totalRank = totalRank,
         )
     }
 }
