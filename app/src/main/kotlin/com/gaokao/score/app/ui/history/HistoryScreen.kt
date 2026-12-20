@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -59,6 +61,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -83,6 +86,7 @@ import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Stats
 import com.gaokao.score.core.Subject
 import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -121,9 +125,19 @@ public fun HistoryScreen(
     val coroutine = rememberCoroutineScope()
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var showAllRecords by remember { mutableStateOf(false) }
+    // 每个二级页一份列表滚动状态；切页时把新页滚回顶部。
+    val listStates = remember { List(ScopeLabels.size) { LazyListState() } }
 
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { onScopeChange(it) }
+        var previous = pagerState.settledPage
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            if (page != previous) {
+                // 离开旧页时归零；到达新页不硬跳，避免页面闪一下。
+                listStates[previous].scrollToItem(0)
+                previous = page
+            }
+            onScopeChange(page)
+        }
     }
     LaunchedEffect(safeScope) {
         if (pagerState.currentPage != safeScope && pagerState.settledPage != safeScope) {
@@ -154,30 +168,42 @@ public fun HistoryScreen(
         )
         HorizontalPager(
             state = pagerState,
+            key = { it },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
             beyondViewportPageCount = 0,
         ) { index ->
-            if (index == 0) {
-                TrendTotalPage(
-                    snapshot = snapshot,
-                    onOpenRecord = onOpenRecord,
-                    onDeleteRecords = onDeleteRecords,
-                    onOpenSubject = { subject ->
-                        val target = Subject.ORDER.indexOf(subject) + 1
-                        if (target > 0) {
-                            coroutine.launch { pagerState.animateScrollToPage(target) }
-                        }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val offset = index - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        alpha = 1f - 0.22f * abs(offset).coerceAtMost(1f)
                     },
-                    onOpenAllRecords = { showAllRecords = true },
-                )
-            } else {
-                TrendSubjectPage(
-                    snapshot = snapshot,
-                    subject = Subject.ORDER[index - 1],
-                    onOpenRecord = onOpenRecord,
-                )
+            ) {
+                if (index == 0) {
+                    TrendTotalPage(
+                        snapshot = snapshot,
+                        listState = listStates[0],
+                        onOpenRecord = onOpenRecord,
+                        onDeleteRecords = onDeleteRecords,
+                        onOpenSubject = { subject ->
+                            val target = Subject.ORDER.indexOf(subject) + 1
+                            if (target > 0) {
+                                coroutine.launch { pagerState.animateScrollToPage(target) }
+                            }
+                        },
+                        onOpenAllRecords = { showAllRecords = true },
+                    )
+                } else {
+                    TrendSubjectPage(
+                        snapshot = snapshot,
+                        subject = Subject.ORDER[index - 1],
+                        listState = listStates[index],
+                        onOpenRecord = onOpenRecord,
+                    )
+                }
             }
         }
     }
@@ -203,6 +229,7 @@ public fun HistoryScreen(
 @Composable
 private fun TrendTotalPage(
     snapshot: ScoreService.Snapshot,
+    listState: LazyListState,
     onOpenRecord: (ScoreSheet) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
     onOpenSubject: (Subject) -> Unit,
@@ -255,6 +282,7 @@ private fun TrendTotalPage(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = Spacing.Page),
@@ -382,6 +410,7 @@ private fun TrendTotalPage(
 private fun TrendSubjectPage(
     snapshot: ScoreService.Snapshot,
     subject: Subject,
+    listState: LazyListState,
     onOpenRecord: (ScoreSheet) -> Unit,
 ) {
     val basis = snapshot.basis
@@ -406,6 +435,7 @@ private fun TrendSubjectPage(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = Spacing.Page),

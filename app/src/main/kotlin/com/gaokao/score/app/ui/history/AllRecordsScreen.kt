@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -250,6 +249,7 @@ internal fun AllRecordsScreen(
                                     selecting = true
                                     selectedIds = selectedIds + sheet.id
                                 },
+                                modifier = Modifier.animateItem(),
                             )
                         } else {
                             PartialRecordCard(
@@ -264,6 +264,7 @@ internal fun AllRecordsScreen(
                                     selecting = true
                                     selectedIds = selectedIds + sheet.id
                                 },
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -318,30 +319,20 @@ private fun RecordTable(
     val rankWidth = 64.dp
     val rowHeight = 44.dp
     val rightScroll = rememberScrollState()
-    val verticalScroll = rememberScrollState()
 
-    Column(
-        modifier = modifier
-            .verticalScroll(verticalScroll)
-            .padding(horizontal = Spacing.Page),
+    // 用 LazyColumn 而不是 Column：删除一条时其余行才有上浮动画（animateItem）。
+    // 日期列固定，右侧各列共享同一个 horizontalScroll 状态，滚动时上下对齐。
+    LazyColumn(
+        modifier = modifier.padding(horizontal = Spacing.Page),
     ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.width(dateWidth)) {
+        item {
+            Row(modifier = Modifier.fillMaxWidth()) {
                 TableText("日期", dateWidth, header = true, rowHeight = rowHeight)
-                records.forEach { sheet ->
-                    val selected = sheet.id in selectedIds
-                    TableText(
-                        text = sheet.date.toString().takeLast(5),
-                        width = dateWidth,
-                        rowHeight = rowHeight,
-                        selected = selected,
-                        onClick = { onRecordClick(sheet) },
-                        onLongClick = { onRecordLongClick(sheet) },
-                    )
-                }
-            }
-            Column(modifier = Modifier.horizontalScroll(rightScroll)) {
-                Row {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rightScroll),
+                ) {
                     TableText("类型", typeWidth, header = true, rowHeight = rowHeight)
                     TableText("总分", totalWidth, header = true, rowHeight = rowHeight)
                     Subject.ORDER.forEach { subject ->
@@ -349,52 +340,70 @@ private fun RecordTable(
                     }
                     TableText("总分排名", rankWidth, header = true, rowHeight = rowHeight)
                 }
-                records.forEach { sheet ->
-                    val selected = sheet.id in selectedIds
-                    val click = { onRecordClick(sheet) }
-                    val longClick = { onRecordLongClick(sheet) }
-                    Row {
-                        TableText(
-                            text = if (sheet.isComplete) "完整" else "未完整",
-                            width = typeWidth,
-                            rowHeight = rowHeight,
-                            selected = selected,
-                            onClick = click,
-                            onLongClick = longClick,
-                        )
-                        TableText(
-                            text = if (sheet.isComplete) sheet.total(basis).toString() else "—",
-                            width = totalWidth,
-                            rowHeight = rowHeight,
-                            selected = selected,
-                            onClick = click,
-                            onLongClick = longClick,
-                        )
-                        Subject.ORDER.forEach { subject ->
-                            val score = sheet.scoreOf(subject)
-                            val value = if (score != null && score.hasValue(basis)) {
-                                score.value(basis).toString()
-                            } else {
-                                "—"
-                            }
-                            TableText(
-                                text = value,
-                                width = subjectWidth,
-                                rowHeight = rowHeight,
-                                selected = selected,
-                                onClick = click,
-                                onLongClick = longClick,
-                            )
+            }
+        }
+        items(records, key = { it.id }) { sheet ->
+            val selected = sheet.id in selectedIds
+            val click = { onRecordClick(sheet) }
+            val longClick = { onRecordLongClick(sheet) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateItem(),
+            ) {
+                TableText(
+                    text = sheet.date.toString().takeLast(5),
+                    width = dateWidth,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onClick = click,
+                    onLongClick = longClick,
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rightScroll),
+                ) {
+                    TableText(
+                        text = if (sheet.isComplete) "完整" else "未完整",
+                        width = typeWidth,
+                        rowHeight = rowHeight,
+                        selected = selected,
+                        onClick = click,
+                        onLongClick = longClick,
+                    )
+                    TableText(
+                        text = if (sheet.isComplete) sheet.total(basis).toString() else "—",
+                        width = totalWidth,
+                        rowHeight = rowHeight,
+                        selected = selected,
+                        onClick = click,
+                        onLongClick = longClick,
+                    )
+                    Subject.ORDER.forEach { subject ->
+                        val score = sheet.scoreOf(subject)
+                        val value = if (score != null && score.hasValue(basis)) {
+                            score.value(basis).toString()
+                        } else {
+                            "—"
                         }
                         TableText(
-                            text = if (sheet.isComplete) sheet.totalRank?.toString() ?: "—" else "—",
-                            width = rankWidth,
+                            text = value,
+                            width = subjectWidth,
                             rowHeight = rowHeight,
                             selected = selected,
                             onClick = click,
                             onLongClick = longClick,
                         )
                     }
+                    TableText(
+                        text = if (sheet.isComplete) sheet.totalRank?.toString() ?: "—" else "—",
+                        width = rankWidth,
+                        rowHeight = rowHeight,
+                        selected = selected,
+                        onClick = click,
+                        onLongClick = longClick,
+                    )
                 }
             }
         }

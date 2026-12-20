@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
@@ -63,6 +64,7 @@ import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.Subject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** 卡片内部的层间距。 */
 private val InnerGap = 8.dp
@@ -94,9 +96,20 @@ public fun HomeScreen(
     val pagerState = rememberPagerState(initialPage = safeScope, pageCount = { ScopeLabels.size })
     val coroutine = rememberCoroutineScope()
     var previewJob by remember { mutableStateOf<Job?>(null) }
+    // 每个二级页各自一份纵向滚动状态：不让页与页共用同一个滚动偏移，
+    // 切页时新页也从顶部开始（之前的 bug：切过去会停在上一页滚到的位置）。
+    val scrollStates = remember { List(ScopeLabels.size) { ScrollState(0) } }
 
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { onScopeChange(it) }
+        var previous = pagerState.settledPage
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            if (page != previous) {
+                // 离开旧页时把它归零，回来时自然在顶部；不在到达新页后硬跳，避免闪一下。
+                scrollStates[previous].scrollTo(0)
+                previous = page
+            }
+            onScopeChange(page)
+        }
     }
     LaunchedEffect(safeScope) {
         if (pagerState.currentPage != safeScope && pagerState.settledPage != safeScope) {
@@ -127,28 +140,41 @@ public fun HomeScreen(
         )
         HorizontalPager(
             state = pagerState,
+            key = { it },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
             beyondViewportPageCount = 0,
         ) { index ->
-            if (index == 0) {
-                HomeTotalPage(
-                    snapshot = snapshot,
-                    onAddRecord = onAddRecord,
-                    onOpenSubject = { subject ->
-                        val target = Subject.ORDER.indexOf(subject) + 1
-                        if (target > 0) {
-                            coroutine.launch { pagerState.animateScrollToPage(target) }
-                        }
+            // 滑动时页面轻微淡出，停稳回到 1；和横向位移一起构成“换页了”的反馈。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val offset = index - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        alpha = 1f - 0.22f * abs(offset).coerceAtMost(1f)
                     },
-                )
-            } else {
-                HomeSubjectPage(
-                    snapshot = snapshot,
-                    subject = Subject.ORDER[index - 1],
-                    onOpenTrend = onOpenTrend,
-                )
+            ) {
+                if (index == 0) {
+                    HomeTotalPage(
+                        snapshot = snapshot,
+                        scrollState = scrollStates[0],
+                        onAddRecord = onAddRecord,
+                        onOpenSubject = { subject ->
+                            val target = Subject.ORDER.indexOf(subject) + 1
+                            if (target > 0) {
+                                coroutine.launch { pagerState.animateScrollToPage(target) }
+                            }
+                        },
+                    )
+                } else {
+                    HomeSubjectPage(
+                        snapshot = snapshot,
+                        subject = Subject.ORDER[index - 1],
+                        scrollState = scrollStates[index],
+                        onOpenTrend = onOpenTrend,
+                    )
+                }
             }
         }
     }
@@ -157,6 +183,7 @@ public fun HomeScreen(
 @Composable
 private fun HomeTotalPage(
     snapshot: ScoreService.Snapshot,
+    scrollState: ScrollState,
     onAddRecord: () -> Unit,
     onOpenSubject: (Subject) -> Unit,
 ) {
@@ -165,7 +192,7 @@ private fun HomeTotalPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(Spacing.Page),
         verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
     ) {
@@ -192,6 +219,7 @@ private fun HomeTotalPage(
 private fun HomeSubjectPage(
     snapshot: ScoreService.Snapshot,
     subject: Subject,
+    scrollState: ScrollState,
     onOpenTrend: () -> Unit,
 ) {
     val summary = snapshot.subjectStats[subject]
@@ -205,7 +233,7 @@ private fun HomeSubjectPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(Spacing.Page),
         verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
     ) {

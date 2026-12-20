@@ -1,5 +1,7 @@
 package com.gaokao.score.app.ui.components
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -42,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.MotionTier
 import com.gaokao.score.app.ui.confirm
 import com.gaokao.score.app.ui.effects
 import com.gaokao.score.app.ui.motionDuration
@@ -139,13 +142,21 @@ public fun PageDots(
             },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        // 当前页名称常显。长按滑动时跟着 scrubIndex 走。
-        Text(
-            text = labels[(if (expanded) scrubIndex else safeCurrent).coerceIn(0, labels.lastIndex)],
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
+        // 当前页名称常显。长按滑动时跟着 scrubIndex 走；切换时淡入淡出，
+        // 不让文字硬切（界面切换的“交代一声”）。
+        val label = labels[(if (expanded) scrubIndex else safeCurrent).coerceIn(0, labels.lastIndex)]
+        Crossfade(
+            targetState = label,
+            animationSpec = effects<Float>(MotionTier.Fast),
+            label = "pageLabel",
             modifier = Modifier.align(Alignment.TopCenter),
-        )
+        ) { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
         Row(
             modifier = Modifier
@@ -171,6 +182,12 @@ public fun PageDots(
                 )
                 val distance = if (expanded) abs(index - scrubIndex).toFloat() else 0f
                 val alpha = (1f - distance * 0.22f).coerceIn(0.35f, 1f)
+                val targetColor = dotColor(filledHere, hasFilled, index == safeCurrent, isScrubTarget)
+                val color by animateColorAsState(
+                    targetValue = targetColor,
+                    animationSpec = effects<Color>(MotionTier.Fast),
+                    label = "dotColor-$index",
+                )
 
                 // 新出现的点（录入页第 7 个“总分排名”）淡入 + 轻微放大；
                 // 其余点首帧也走同一段，但时间很短，不抢戏。
@@ -200,7 +217,7 @@ public fun PageDots(
                             .size((diameter * appear.value).dp)
                             .alpha(alpha * appear.value)
                             .clip(CircleShape)
-                            .background(dotColor(filledHere, hasFilled, index == safeCurrent, isScrubTarget)),
+                            .background(color),
                     )
                 }
             }
