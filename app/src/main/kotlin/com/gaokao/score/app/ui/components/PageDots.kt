@@ -2,7 +2,6 @@ package com.gaokao.score.app.ui.components
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,9 +11,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -59,8 +61,8 @@ import kotlinx.coroutines.launch
 /** 点与点之间的槽宽：定死的，点变大时不会把邻居挤开（挤开会让整栏抖）。 */
 private val SlotWidth = 26.dp
 
-/** 点栏高度：上面一行当前页名称，下面一排点。 */
-private val BarHeight = 64.dp
+/** 点栏最小高度：上面一行当前页名称，下面一排点；整栏都是点击/长按热区。 */
+private val BarHeight = 48.dp
 
 private const val RestShrinkDelay = 130L
 
@@ -106,7 +108,7 @@ public fun PageDots(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(BarHeight)
+            .heightIn(min = BarHeight)
             .pointerInput(labels.size, slotPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -140,85 +142,87 @@ public fun PageDots(
                     }
                 }
             },
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.Center,
     ) {
         // 当前页名称常显。长按滑动时跟着 scrubIndex 走；切换时淡入淡出，
         // 不让文字硬切（界面切换的“交代一声”）。
         val label = labels[(if (expanded) scrubIndex else safeCurrent).coerceIn(0, labels.lastIndex)]
-        Crossfade(
-            targetState = label,
-            animationSpec = effects<Float>(MotionTier.Fast),
-            label = "pageLabel",
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .height(36.dp)
-                .animateContentSize(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            labels.forEachIndexed { index, label ->
-                val filledHere = filled?.getOrNull(index) ?: true
-                val hasFilled = filled != null
-                val isScrubTarget = expanded && index == scrubIndex
-                val targetDp = when {
-                    isScrubTarget -> 16f
-                    expanded -> 9f
-                    index == safeCurrent -> 8f
-                    else -> if (hasFilled && !filledHere) 5f else 6f
-                }
-                val diameter by animateFloatAsState(
-                    targetValue = targetDp,
-                    animationSpec = motionSpring(Motion.DotPop),
-                    label = "dot-$index",
+            Crossfade(
+                targetState = label,
+                animationSpec = effects<Float>(MotionTier.Fast),
+                label = "pageLabel",
+            ) { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
                 )
-                val distance = if (expanded) abs(index - scrubIndex).toFloat() else 0f
-                val alpha = (1f - distance * 0.22f).coerceIn(0.35f, 1f)
-                val targetColor = dotColor(filledHere, hasFilled, index == safeCurrent, isScrubTarget)
-                val color by animateColorAsState(
-                    targetValue = targetColor,
-                    animationSpec = effects<Color>(MotionTier.Fast),
-                    label = "dotColor-$index",
-                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.height(24.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                labels.forEachIndexed { index, label ->
+                    val filledHere = filled?.getOrNull(index) ?: true
+                    val hasFilled = filled != null
+                    val isScrubTarget = expanded && index == scrubIndex
+                    val targetDp = when {
+                        isScrubTarget -> 16f
+                        expanded -> 9f
+                        index == safeCurrent -> 8f
+                        else -> if (hasFilled && !filledHere) 5f else 6f
+                    }
+                    val diameter by animateFloatAsState(
+                        targetValue = targetDp,
+                        animationSpec = motionSpring(Motion.DotPop),
+                        label = "dot-$index",
+                    )
+                    val distance = if (expanded) abs(index - scrubIndex).toFloat() else 0f
+                    val alpha = (1f - distance * 0.22f).coerceIn(0.35f, 1f)
+                    val targetColor = dotColor(filledHere, hasFilled, index == safeCurrent, isScrubTarget)
+                    val color by animateColorAsState(
+                        targetValue = targetColor,
+                        animationSpec = effects<Color>(MotionTier.Fast),
+                        label = "dotColor-$index",
+                    )
 
-                // 新出现的点（录入页第 7 个“总分排名”）淡入 + 轻微放大；
-                // 其余点首帧也走同一段，但时间很短，不抢戏。
-                val appear = remember { Animatable(0f) }
-                val appearDuration = motionDuration(Motion.Normal)
-                LaunchedEffect(Unit) {
-                    appear.animateTo(1f, tween(appearDuration, easing = Motion.Decelerate))
-                }
+                    // 新出现的点（录入页第 7 个“总分排名”）淡入 + 轻微放大；
+                    // 其余点首帧也走同一段，但时间很短，不抢戏。
+                    val appear = remember { Animatable(0f) }
+                    val appearDuration = motionDuration(Motion.Normal)
+                    LaunchedEffect(Unit) {
+                        appear.animateTo(1f, tween(appearDuration, easing = Motion.Decelerate))
+                    }
 
-                Box(
-                    modifier = Modifier
-                        .width(SlotWidth)
-                        .height(36.dp)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = label
-                            if (index == safeCurrent) stateDescription = "当前页"
-                            onClick {
-                                onJump(index)
-                                true
-                            }
-                        },
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
                     Box(
                         modifier = Modifier
-                            .size((diameter * appear.value).dp)
-                            .alpha(alpha * appear.value)
-                            .clip(CircleShape)
-                            .background(color),
-                    )
+                            .width(SlotWidth)
+                            .height(24.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = label
+                                if (index == safeCurrent) stateDescription = "当前页"
+                                onClick {
+                                    onJump(index)
+                                    true
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size((diameter * appear.value).dp)
+                                .alpha(alpha * appear.value)
+                                .clip(CircleShape)
+                                .background(color),
+                        )
+                    }
                 }
             }
         }

@@ -88,6 +88,8 @@ import com.gaokao.score.core.Subject
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /** 多选态下能做的事。 */
@@ -124,31 +126,50 @@ public fun HistoryScreen(
     val pagerState = rememberPagerState(initialPage = safeScope, pageCount = { ScopeLabels.size })
     val coroutine = rememberCoroutineScope()
     var previewJob by remember { mutableStateOf<Job?>(null) }
+    var scopeFromPager by remember { mutableStateOf<Int?>(null) }
+    var firstScopePass by remember { mutableStateOf(true) }
     var showAllRecords by remember { mutableStateOf(false) }
     // 每个二级页一份列表滚动状态；切页时把新页滚回顶部。
     val listStates = remember { List(ScopeLabels.size) { LazyListState() } }
 
     LaunchedEffect(pagerState) {
         var previous = pagerState.settledPage
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            if (page != previous) {
-                // 离开旧页时归零；到达新页不硬跳，避免页面闪一下。
-                listStates[previous].scrollToItem(0)
-                previous = page
-                // 首次进入时 pager 可能还停在旧页，不能把共享 scope 覆盖成旧页。
-                onScopeChange(page)
-            }
+        snapshotFlow {
+            // 拖动/滑行途中 settledPage 会跟着 currentPage 或动画目标页变；
+            // 这时回写 scope 会让父层重组，进而打断正在进行的滑动。
+            if (pagerState.isScrollInProgress) null else pagerState.settledPage
         }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page != previous) {
+                    // 离开旧页时归零；到达新页不硬跳，避免页面闪一下。
+                    listStates[previous].scrollToItem(0)
+                    previous = page
+                    // 首次进入时 pager 可能还停在旧页，不能把共享 scope 覆盖成旧页。
+                    scopeFromPager = page
+                    onScopeChange(page)
+                }
+            }
     }
     LaunchedEffect(safeScope) {
-        // 切回本页时 PagerState 可能恢复成“停在两页之间”的偏移，页面会错位；
-        // currentPage/settledPage 相同也要检查 offsetFraction，并直接对齐到整页。
+        // pager 自己停稳后回写的 scope 不用再对齐：它已经在整页上，
+        // 此时再 scrollToPage 会把用户紧接着开始的下一次滑动取消掉。
+        val fromPager = scopeFromPager == safeScope
+        scopeFromPager = null
+        if (fromPager) {
+            firstScopePass = false
+            return@LaunchedEffect
+        }
+        // 首次组合（含从其它页签切回后恢复的 PagerState）可能停在旧页或半截偏移；
+        // 之后只有外部入口改了 scope 才需要对齐，且不再检查 offsetFraction。
         if (pagerState.currentPage != safeScope ||
             pagerState.settledPage != safeScope ||
-            pagerState.currentPageOffsetFraction != 0f
+            (firstScopePass && pagerState.currentPageOffsetFraction != 0f)
         ) {
             pagerState.scrollToPage(safeScope)
         }
+        firstScopePass = false
     }
 
     Column(modifier = modifier.fillMaxSize()) {
