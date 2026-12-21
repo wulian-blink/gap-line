@@ -73,7 +73,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
+import com.gaokao.score.app.ui.components.CollapsibleTopBar
 import com.gaokao.score.app.ui.components.PageDots
+import com.gaokao.score.app.ui.components.rememberTopBarCollapsed
 import com.gaokao.score.app.ui.components.formatDelta
 import com.gaokao.score.app.ui.components.formatSigned
 import com.gaokao.score.app.ui.effects
@@ -172,26 +174,43 @@ public fun HistoryScreen(
         firstScopePass = false
     }
 
+    // 当前页列表向上滚过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
+    val topBarCollapsed = rememberTopBarCollapsed {
+        if (pagerState.isScrollInProgress) {
+            null
+        } else {
+            val state = listStates[pagerState.settledPage.coerceIn(0, listStates.lastIndex)]
+            if (state.firstVisibleItemIndex > 0) Int.MAX_VALUE else state.firstVisibleItemScrollOffset
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        Text(
-            text = "趋势",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(
-                start = Spacing.Page,
-                end = Spacing.Page,
-                top = Spacing.Page,
-                bottom = 4.dp,
-            ),
-        )
-        PageDots(
-            labels = ScopeLabels,
-            current = pagerState.currentPage.coerceIn(0, ScopeLabels.lastIndex),
-            onJump = { index -> coroutine.launch { pagerState.animateScrollToPage(index) } },
-            onPreview = { index ->
-                previewJob?.cancel()
-                previewJob = coroutine.launch { pagerState.scrollToPage(index) }
+        CollapsibleTopBar(
+            collapsed = topBarCollapsed,
+            header = {
+                Text(
+                    text = "趋势",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(
+                        start = Spacing.Page,
+                        end = Spacing.Page,
+                        top = Spacing.Page,
+                        bottom = 4.dp,
+                    ),
+                )
             },
-            modifier = Modifier.padding(horizontal = Spacing.Page),
+            dots = {
+                PageDots(
+                    labels = ScopeLabels,
+                    current = pagerState.currentPage.coerceIn(0, ScopeLabels.lastIndex),
+                    onJump = { index -> coroutine.launch { pagerState.animateScrollToPage(index) } },
+                    onPreview = { index ->
+                        previewJob?.cancel()
+                        previewJob = coroutine.launch { pagerState.scrollToPage(index) }
+                    },
+                    modifier = Modifier.padding(horizontal = Spacing.Page),
+                )
+            },
         )
         HorizontalPager(
             state = pagerState,
