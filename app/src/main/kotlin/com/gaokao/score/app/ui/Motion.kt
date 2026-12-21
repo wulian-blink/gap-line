@@ -74,6 +74,9 @@ public object Motion {
     /** 单个点被选中时的弹跳：阻尼低一点，才有一点点"咔"的手感。 */
     public val DotPop: SpringSpec<Float> = spring(dampingRatio = 0.55f, stiffness = 700f)
 
+    /** 顶部整块收起/展开的错峰：点栏先走、头部晚这么多；展开反过来（头部先出）。 */
+    public const val CollapseStagger: Int = 90
+
     /** 抖动提醒（缺卡）的幅度与单次时长。 */
     public const val ShakeAmplitude: Float = 10f
     public const val ShakeStep: Int = 60
