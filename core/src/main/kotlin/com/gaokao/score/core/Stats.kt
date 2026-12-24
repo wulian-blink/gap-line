@@ -69,7 +69,7 @@ public object Stats {
         sheets: List<ScoreSheet>,
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
-    ): List<TrendPoint> = sheets.filter { it.isComplete }.sortedBy { it.date }.map { sheet ->
+    ): List<TrendPoint> = SheetOrder.sorted(sheets.filter { it.isComplete }).map { sheet ->
         val total = sheet.total(basis)
         val target = ScoreEngine.pickTargetLine(lines, total)
         TrendPoint(
@@ -85,7 +85,7 @@ public object Stats {
         sheets: List<ScoreSheet>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): Int? {
-        val sorted = sheets.filter { it.isComplete }.sortedBy { it.date }
+        val sorted = SheetOrder.sorted(sheets.filter { it.isComplete })
         if (sorted.size < 2) return null
         val last = sorted[sorted.size - 1].total(basis)
         val prev = sorted[sorted.size - 2].total(basis)
@@ -103,10 +103,10 @@ public object Stats {
         completeOnly: Boolean = false,
     ): List<SubjectPoint> = sheets.asSequence()
         .filter { !completeOnly || it.isComplete }
-        .sortedBy { it.date }
+        .sortedWith(SheetOrder.comparator)
         .mapNotNull { sheet ->
             val score = sheet.scoreOf(subject) ?: return@mapNotNull null
-            if (!sheet.isComplete && !score.hasValue(basis)) return@mapNotNull null
+            if (!score.hasValue(basis)) return@mapNotNull null
             SubjectPoint(
                 sheetId = sheet.id,
                 date = sheet.date,

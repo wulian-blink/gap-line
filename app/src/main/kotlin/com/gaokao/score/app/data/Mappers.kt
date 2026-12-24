@@ -27,6 +27,7 @@ public fun ScoreSheet.toDto(): SheetDto = SheetDto(
     },
     note = note,
     totalRank = totalRank,
+    createdAt = createdAt,
 )
 
 public fun SheetDto.toDomain(): ScoreSheet? {
@@ -45,14 +46,17 @@ public fun SheetDto.toDomain(): ScoreSheet? {
             )
         }.getOrNull()
     }.associateBy { it.subject }
-    return ScoreSheet(
-        id = id,
-        date = date,
-        scores = map,
-        note = note,
-        // 同理：总分排名非法时只丢排名，不让整条记录解析失败。
-        totalRank = totalRank?.takeIf { it >= 1 },
-    )
+    return runCatching {
+        ScoreSheet(
+            id = id,
+            date = date,
+            scores = map,
+            note = note,
+            // 同理：总分排名非法时只丢排名，不让整条记录解析失败。
+            totalRank = totalRank?.takeIf { it >= 1 },
+            createdAt = createdAt.coerceAtLeast(0L),
+        )
+    }.getOrNull()
 }
 
 public fun ScoreLine.toDto(): LineDto = LineDto(

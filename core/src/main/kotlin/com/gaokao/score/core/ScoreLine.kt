@@ -28,6 +28,19 @@ public data class ScoreLine(
     init {
         require(total in 0..Subject.TOTAL_FULL_SCORE) { "分数线 ${total} 超出 0..750" }
         require(label.isNotBlank()) { "分数线名称不能为空" }
+        targets.forEach { (subject, target) ->
+            target.raw?.let { value ->
+                require(value in 0..subject.fullScore) {
+                    "${subject.label} 原始分目标 $value 超出 0..${subject.fullScore}"
+                }
+            }
+            target.assigned?.let { value ->
+                require(subject.hasAssigned) { "${subject.label} 不支持赋分目标" }
+                require(value in 0..subject.fullScore) {
+                    "${subject.label} 赋分目标 $value 超出 0..${subject.fullScore}"
+                }
+            }
+        }
     }
 
     public fun targetOf(subject: Subject, basis: ScoreBasis): Int? =

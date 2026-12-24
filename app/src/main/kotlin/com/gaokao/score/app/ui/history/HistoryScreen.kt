@@ -2,12 +2,7 @@ package com.gaokao.score.app.ui.history
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,8 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -50,36 +43,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
-import com.gaokao.score.app.ui.components.CollapsibleTopBar
-import com.gaokao.score.app.ui.components.PageDots
+import com.gaokao.score.app.ui.components.ScopeLabels
+import com.gaokao.score.app.ui.components.ScopePagerScaffold
 import com.gaokao.score.app.ui.components.rememberTopBarCollapsed
+import com.gaokao.score.app.ui.components.rememberScopePager
 import com.gaokao.score.app.ui.components.formatDelta
 import com.gaokao.score.app.ui.components.formatSigned
+import com.gaokao.score.app.ui.components.rankChangeColor
+import com.gaokao.score.app.ui.components.scoreChangeColor
 import com.gaokao.score.app.ui.effects
-import com.gaokao.score.app.ui.spatial
 import com.gaokao.score.app.ui.theme.Spacing
 import com.gaokao.score.app.ui.theme.gapColor
 import com.gaokao.score.core.ScoreBasis
@@ -88,10 +78,6 @@ import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Stats
 import com.gaokao.score.core.Subject
 import java.util.Locale
-import kotlin.math.abs
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 /** 多选态下能做的事。 */
@@ -112,8 +98,6 @@ private val BarPaddingH = 8.dp
 private val BarPaddingV = 4.dp
 private val BarIconSize = 18.dp
 
-private val ScopeLabels: List<String> = listOf("总分") + Subject.ORDER.map { it.label }
-
 /** 趋势页：总分 + 6 科的“过去”视图，点状二级页左右切换。 */
 @Composable
 public fun HistoryScreen(
@@ -124,55 +108,15 @@ public fun HistoryScreen(
     onDeleteRecords: (Set<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val safeScope = scope.coerceIn(0, ScopeLabels.lastIndex)
-    val pagerState = rememberPagerState(initialPage = safeScope, pageCount = { ScopeLabels.size })
-    val coroutine = rememberCoroutineScope()
-    var previewJob by remember { mutableStateOf<Job?>(null) }
-    var scopeFromPager by remember { mutableStateOf<Int?>(null) }
-    var firstScopePass by remember { mutableStateOf(true) }
-    var showAllRecords by remember { mutableStateOf(false) }
     // 每个二级页一份列表滚动状态；切页时把新页滚回顶部。
     val listStates = remember { List(ScopeLabels.size) { LazyListState() } }
-
-    LaunchedEffect(pagerState) {
-        var previous = pagerState.settledPage
-        snapshotFlow {
-            // 拖动/滑行途中 settledPage 会跟着 currentPage 或动画目标页变；
-            // 这时回写 scope 会让父层重组，进而打断正在进行的滑动。
-            if (pagerState.isScrollInProgress) null else pagerState.settledPage
-        }
-            .filterNotNull()
-            .distinctUntilChanged()
-            .collect { page ->
-                if (page != previous) {
-                    // 离开旧页时归零；到达新页不硬跳，避免页面闪一下。
-                    listStates[previous].scrollToItem(0)
-                    previous = page
-                    // 首次进入时 pager 可能还停在旧页，不能把共享 scope 覆盖成旧页。
-                    scopeFromPager = page
-                    onScopeChange(page)
-                }
-            }
-    }
-    LaunchedEffect(safeScope) {
-        // pager 自己停稳后回写的 scope 不用再对齐：它已经在整页上，
-        // 此时再 scrollToPage 会把用户紧接着开始的下一次滑动取消掉。
-        val fromPager = scopeFromPager == safeScope
-        scopeFromPager = null
-        if (fromPager) {
-            firstScopePass = false
-            return@LaunchedEffect
-        }
-        // 首次组合（含从其它页签切回后恢复的 PagerState）可能停在旧页或半截偏移；
-        // 之后只有外部入口改了 scope 才需要对齐，且不再检查 offsetFraction。
-        if (pagerState.currentPage != safeScope ||
-            pagerState.settledPage != safeScope ||
-            (firstScopePass && pagerState.currentPageOffsetFraction != 0f)
-        ) {
-            pagerState.scrollToPage(safeScope)
-        }
-        firstScopePass = false
-    }
+    val pagerState = rememberScopePager(
+        scope = scope,
+        onScopeChange = onScopeChange,
+        onPageLeft = { index -> listStates[index].scrollToItem(0) },
+    )
+    val coroutine = rememberCoroutineScope()
+    var showAllRecords by remember { mutableStateOf(false) }
 
     // 当前页列表向上滚过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
     val topBarCollapsed = rememberTopBarCollapsed {
@@ -184,73 +128,44 @@ public fun HistoryScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        CollapsibleTopBar(
-            collapsed = topBarCollapsed,
-            header = {
-                Text(
-                    text = "趋势",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(
-                        start = Spacing.Page,
-                        end = Spacing.Page,
-                        top = Spacing.Page,
-                        bottom = 4.dp,
-                    ),
-                )
-            },
-            dots = {
-                PageDots(
-                    labels = ScopeLabels,
-                    current = pagerState.currentPage.coerceIn(0, ScopeLabels.lastIndex),
-                    onJump = { index -> coroutine.launch { pagerState.animateScrollToPage(index) } },
-                    onPreview = { index ->
-                        previewJob?.cancel()
-                        previewJob = coroutine.launch { pagerState.scrollToPage(index) }
-                    },
-                    modifier = Modifier.padding(horizontal = Spacing.Page),
-                )
-            },
-        )
-        HorizontalPager(
-            state = pagerState,
-            key = { it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            beyondViewportPageCount = 0,
-        ) { index ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val offset = index - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                        alpha = 1f - 0.22f * abs(offset).coerceAtMost(1f)
-                    },
-            ) {
-                if (index == 0) {
-                    TrendTotalPage(
-                        snapshot = snapshot,
-                        listState = listStates[0],
-                        onOpenRecord = onOpenRecord,
-                        onDeleteRecords = onDeleteRecords,
-                        onOpenSubject = { subject ->
-                            val target = Subject.ORDER.indexOf(subject) + 1
-                            if (target > 0) {
-                                coroutine.launch { pagerState.animateScrollToPage(target) }
-                            }
-                        },
-                        onOpenAllRecords = { showAllRecords = true },
-                    )
-                } else {
-                    TrendSubjectPage(
-                        snapshot = snapshot,
-                        subject = Subject.ORDER[index - 1],
-                        listState = listStates[index],
-                        onOpenRecord = onOpenRecord,
-                    )
-                }
-            }
+    ScopePagerScaffold(
+        pagerState = pagerState,
+        collapsed = topBarCollapsed,
+        modifier = modifier,
+        header = {
+            Text(
+                text = "趋势",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(
+                    start = Spacing.Page,
+                    end = Spacing.Page,
+                    top = Spacing.Page,
+                    bottom = 4.dp,
+                ),
+            )
+        },
+    ) { index, pager ->
+        if (index == 0) {
+            TrendTotalPage(
+                snapshot = snapshot,
+                listState = listStates[0],
+                onOpenRecord = onOpenRecord,
+                onDeleteRecords = onDeleteRecords,
+                onOpenSubject = { subject ->
+                    val target = Subject.ORDER.indexOf(subject) + 1
+                    if (target > 0) {
+                        coroutine.launch { pager.animateScrollToPage(target) }
+                    }
+                },
+                onOpenAllRecords = { showAllRecords = true },
+            )
+        } else {
+            TrendSubjectPage(
+                snapshot = snapshot,
+                subject = Subject.ORDER[index - 1],
+                listState = listStates[index],
+                onOpenRecord = onOpenRecord,
+            )
         }
     }
 
@@ -281,51 +196,19 @@ private fun TrendTotalPage(
     onOpenSubject: (Subject) -> Unit,
     onOpenAllRecords: () -> Unit,
 ) {
-    val context = LocalContext.current
     val basis = snapshot.basis
     val complete = remember(snapshot.complete) { snapshot.complete.asReversed() }
-    var selecting by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var compareOpen by remember { mutableStateOf(false) }
-
-    fun exitSelection() {
-        selecting = false
-        selectedIds = emptySet()
-    }
-
-    fun toggle(id: String) {
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-    }
-
-    val selectedSheets = remember(selectedIds, complete) {
-        complete.filter { it.id in selectedIds }
-    }
-    val barSlideSpec = spatial<IntOffset>(MotionTier.Default)
-    val barFadeInSpec = effects<Float>(MotionTier.Default)
-    val barFadeOutSpec = effects<Float>(MotionTier.Fast)
+    val selection = rememberRecordSelectionState()
     val assessment = snapshot.assessment
     val latest = snapshot.latest
 
     Column(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = selecting,
-            enter = slideInVertically(barSlideSpec) { -it } + fadeIn(barFadeInSpec),
-            exit = slideOutVertically(barSlideSpec) { -it } + fadeOut(barFadeOutSpec),
-        ) {
-            SelectionBar(
-                count = selectedIds.size,
-                actions = HistoryAction.entries.filter { selectedIds.size >= it.minSelection },
-                onAction = { action ->
-                    when (action) {
-                        HistoryAction.DELETE -> confirmDelete = true
-                        HistoryAction.COMPARE -> compareOpen = true
-                        HistoryAction.EXPORT -> exportSelection(context, selectedSheets, basis)
-                    }
-                },
-                onCancel = { exitSelection() },
-            )
-        }
+        RecordSelectionHost(
+            state = selection,
+            allSheets = complete,
+            basis = basis,
+            onDelete = onDeleteRecords,
+        )
 
         LazyColumn(
             state = listState,
@@ -351,7 +234,7 @@ private fun TrendTotalPage(
                             KpiItem(
                                 label = "较上次",
                                 value = improvement?.let { formatSigned(it) } ?: "—",
-                                color = changeColor(improvement),
+                            color = scoreChangeColor(improvement),
                             ),
                             KpiItem(
                                 label = "目标差",
@@ -399,15 +282,12 @@ private fun TrendTotalPage(
                         basis = basis,
                         prevTotal = prev?.total(basis),
                         prevSheet = prev,
-                        selectionMode = selecting,
-                        selected = sheet.id in selectedIds,
+                        selectionMode = selection.selecting,
+                        selected = sheet.id in selection.selectedIds,
                         onClick = {
-                            if (selecting) toggle(sheet.id) else onOpenRecord(sheet, null)
+                            if (selection.selecting) selection.toggle(sheet.id) else onOpenRecord(sheet, null)
                         },
-                        onLongClick = {
-                            selecting = true
-                            selectedIds = selectedIds + sheet.id
-                        },
+                        onLongClick = { selection.start(sheet.id) },
                         modifier = Modifier.animateItem(),
                     )
                 }
@@ -423,33 +303,6 @@ private fun TrendTotalPage(
         }
     }
 
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除记录") },
-            text = { Text("要删除选中的 ${selectedIds.size} 条记录吗？删除后无法恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteRecords(selectedIds)
-                        confirmDelete = false
-                        exitSelection()
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            },
-        )
-    }
-
-    if (compareOpen && selectedSheets.size >= 2) {
-        CompareDialog(
-            sheets = selectedSheets,
-            basis = basis,
-            onDismiss = { compareOpen = false },
-        )
-    }
 }
 
 @Composable
@@ -479,6 +332,7 @@ private fun TrendSubjectPage(
     val rows = remember(points) {
         points.mapIndexed { index, point -> point to points.getOrNull(index - 1) }.asReversed()
     }
+    val sheetsById = remember(snapshot.sheets) { snapshot.sheets.associateBy { it.id } }
 
     LazyColumn(
         state = listState,
@@ -509,7 +363,7 @@ private fun TrendSubjectPage(
                     KpiItem(
                         label = "较上次",
                         value = summary.latestDelta?.let { formatSigned(it) } ?: "—",
-                        color = changeColor(summary.latestDelta),
+                        color = scoreChangeColor(summary.latestDelta),
                     ),
                     KpiItem(
                         label = "目标差",
@@ -564,7 +418,7 @@ private fun TrendSubjectPage(
             }
         }
         items(rows, key = { it.first.sheetId }) { (point, prev) ->
-            val sheet = snapshot.sheets.firstOrNull { it.id == point.sheetId }
+            val sheet = sheetsById[point.sheetId]
             SubjectRecordRow(
                 point = point,
                 prev = prev,
@@ -615,7 +469,7 @@ private fun SubjectRecordRow(
                 Text(
                     text = formatSigned(delta),
                     style = MaterialTheme.typography.labelMedium,
-                    color = changeColor(delta),
+                    color = scoreChangeColor(delta),
                 )
             }
             point.rank?.let { rank ->
@@ -752,7 +606,7 @@ internal fun RecordCard(
                     Text(
                         text = "较上次 ${formatSigned(delta)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = changeColor(delta),
+            color = scoreChangeColor(delta),
                     )
                     Spacer(Modifier.width(CardHeadGap))
                 }
@@ -876,7 +730,7 @@ private fun SubjectCell(
             Text(
                 text = formatSigned(delta),
                 style = MaterialTheme.typography.labelSmall,
-                color = changeColor(delta),
+                color = scoreChangeColor(delta),
                 maxLines = 1,
             )
         }
@@ -1027,20 +881,4 @@ internal fun exportText(sheets: List<ScoreSheet>, basis: ScoreBasis): String {
         head + "\n" + line
     }
     return header + "\n\n" + body
-}
-
-@Composable
-private fun changeColor(value: Int?): Color = when {
-    value == null -> Color.Unspecified
-    value > 0 -> MaterialTheme.colorScheme.primary
-    value < 0 -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-@Composable
-private fun rankChangeColor(value: Int?): Color = when {
-    value == null -> Color.Unspecified
-    value < 0 -> MaterialTheme.colorScheme.primary
-    value > 0 -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }

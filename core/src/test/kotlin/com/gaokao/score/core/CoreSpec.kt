@@ -29,6 +29,8 @@ public object CoreSpec {
         stats()
         partialSheets()
         insights()
+        chronology()
+        examCalendar()
         assignment()
         invariants()
         return failures.toList()
@@ -313,6 +315,42 @@ public object CoreSpec {
         expectEq("洞察-忽略半条波动数", 2, withPartial.movers.size)
     }
 
+    // ---------- 8c. 同一天多次记录的唯一顺序 ----------
+    private fun chronology() {
+        val date = LocalDate.of(2027, 3, 10)
+        val older = ScoreSheet.of(
+            "older", date,
+            Subject.ORDER.associateWith { 90 },
+            mapOf(Subject.CHEMISTRY to 90, Subject.GEOGRAPHY to 90),
+            createdAt = 100L,
+        )
+        val newer = ScoreSheet.of(
+            "newer", date,
+            Subject.ORDER.associateWith { 80 },
+            mapOf(Subject.CHEMISTRY to 80, Subject.GEOGRAPHY to 80),
+            createdAt = 200L,
+        )
+        // 输入顺序故意反过来：结果必须由 createdAt 决定，而不是列表顺序。
+        val ordered = SheetOrder.sorted(listOf(newer, older))
+        expectEq("同一天-排序", listOf("older", "newer"), ordered.map { it.id })
+        expectEq("同一天-趋势顺序", listOf(540, 480), Stats.trend(listOf(newer, older), DefaultScoreLines.ALL).map { it.total })
+        expectEq("同一天-涨跌用最新创建", -60, Stats.recentImprovement(listOf(newer, older)))
+        expectEq("同一天-洞察总分变化", -60, Insights.build(listOf(newer, older), DefaultScoreLines.ALL).totalDelta)
+
+        // 没有 createdAt 的旧数据（都是 0）仍按输入顺序稳定排列。
+        val legacyA = older.copy(id = "legacy-a", createdAt = 0L)
+        val legacyB = newer.copy(id = "legacy-b", createdAt = 0L)
+        expectEq("旧数据-稳定排序", listOf("legacy-b", "legacy-a"), SheetOrder.sorted(listOf(legacyB, legacyA)).map { it.id })
+    }
+
+    // ---------- 8d. 默认高考日期 ----------
+    private fun examCalendar() {
+        expectEq("高考日-年初", LocalDate.of(2027, 6, 7), ExamCalendar.nextExamDate(LocalDate.of(2027, 1, 1)))
+        expectEq("高考日-当天", LocalDate.of(2027, 6, 7), ExamCalendar.nextExamDate(LocalDate.of(2027, 6, 7)))
+        expectEq("高考日-次日", LocalDate.of(2028, 6, 7), ExamCalendar.nextExamDate(LocalDate.of(2027, 6, 8)))
+        expectEq("高考日-年末", LocalDate.of(2028, 6, 7), ExamCalendar.nextExamDate(LocalDate.of(2027, 12, 31)))
+    }
+
     // ---------- 9. 再选科目赋分估算 ----------
     private fun assignment() {
         // 表结构与端点：五档端点由 GRADES 决定，TABLE 必须精确对齐（不靠四舍五入碰巧）
@@ -445,6 +483,77 @@ public object CoreSpec {
         )
         expectEq("单科排名保留", 12, ranked.scoreOf(Subject.CHINESE)?.rank)
         expectEq("总分排名保留", 120, ranked.totalRank)
+
+        // 只有赋分的再选科目也要能进记录（联动关掉时可能只填了赋分）
+        val assignedOnly = ScoreSheet.of(
+            id = "assigned-only",
+            date = LocalDate.of(2027, 1, 3),
+            raws = mapOf(Subject.CHINESE to 100),
+            assigned = mapOf(Subject.CHEMISTRY to 80),
+        )
+        expectEq("只有赋分的科目保留", 80, assignedOnly.scoreOf(Subject.CHEMISTRY)?.assigned)
+        expectEq("只有赋分-卷面为空", null, assignedOnly.scoreOf(Subject.CHEMISTRY)?.raw)
+        expectEq("只有赋分-赋分口径有值", true, assignedOnly.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.ASSIGNED))
+        expectEq("只有赋分-原始分口径无值", false, assignedOnly.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.RAW))
+
+        // 卷面只有、赋分为空的再选科目：赋分口径按卷面回退，hasValue 与 value 必须一致
+        val rawOnly = SubjectScore(Subject.CHEMISTRY, raw = 70)
+        expectEq("卷面-only-赋分口径有值", true, rawOnly.hasValue(ScoreBasis.ASSIGNED))
+        expectEq("卷面-only-赋分口径取值", 70, rawOnly.value(ScoreBasis.ASSIGNED))
+
+        // 键与值不一致、目标分越界、创建时间为负都要在构造时拒绝
+        threw = false
+        try {
+            ScoreSheet(
+                id = "mismatch",
+                date = LocalDate.of(2027, 1, 1),
+                scores = mapOf(Subject.CHINESE to SubjectScore(Subject.MATH, 100)),
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("成绩表键值不一致被拒绝", true, threw)
+
+        threw = false
+        try {
+            ScoreLine(
+                id = "bad-target",
+                label = "越界",
+                total = 600,
+                targets = mapOf(Subject.MATH to SubjectTarget(raw = 151)),
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("单科目标越界被拒绝", true, threw)
+
+        threw = false
+        try {
+            ScoreSheet.of(
+                id = "negative-created",
+                date = LocalDate.of(2027, 1, 1),
+                raws = Subject.ORDER.associateWith { 90 },
+                createdAt = -1L,
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("负创建时间被拒绝", true, threw)
+
+        threw = false
+        try {
+            ScoreEngine.assess(
+                ScoreSheet(
+                    id = "partial",
+                    date = LocalDate.of(2027, 1, 1),
+                    scores = mapOf(Subject.CHINESE to SubjectScore(Subject.CHINESE, 100)),
+                ),
+                DefaultScoreLines.ALL,
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        expectEq("未完整记录不做总分评估", true, threw)
 
         // 自定义分数线：用户新建一条 610
         val custom = DefaultScoreLines.ALL + ScoreLine("custom-610", "我的目标", 610)

@@ -43,6 +43,9 @@ internal class EntryDraftState private constructor(
     initialNote: String,
     initialRanks: Map<Subject, Int?> = emptyMap(),
     initialTotalRank: Int? = null,
+    initialCreatedAt: Long = 0L,
+    initialRevision: Int = 0,
+    initialSavedRevision: Int = 0,
 ) {
     /**
      * 下面这几个字段必须是**快照状态**（mutableStateOf / mutableIntStateOf），不能写成普通 var。
@@ -72,8 +75,21 @@ internal class EntryDraftState private constructor(
         }
 
     /** 任何变化都 +1，自动保存按它做 600ms 防抖。 */
-    var revision: Int by mutableIntStateOf(0)
+    var revision: Int by mutableIntStateOf(initialRevision)
         private set
+
+    /**
+     * 上一次成功落库时的 revision。
+     *
+     * [revision] 只能说明“变过”，不能说明“存过”：一次保存进行中用户又改了一格时，
+     * 旧实现的 markPersisted() 会把整条记录标成已保存，最后那格就永远不落库。
+     * 用保存时捕获的 revision 记进度，[dirty] 才是真的“还有没存的变化”。
+     */
+    var savedRevision: Int by mutableIntStateOf(initialSavedRevision)
+        private set
+
+    /** 当前草稿是否有尚未成功落库的修改（含从 Bundle 恢复出来的未保存修改）。 */
+    val dirty: Boolean get() = revision != savedRevision
 
     /** 是否已经用持久化数据做过初值播种（从 Bundle 恢复时不能再播种一次，否则覆盖用户输入）。 */
     internal var seeded: Boolean = false
@@ -90,6 +106,13 @@ internal class EntryDraftState private constructor(
 
     /** 记录备注。App 里没有编辑入口，但导入的备份可能带，载入再保存不能把它抹掉。 */
     private var note: String by mutableStateOf(initialNote)
+
+    /**
+     * 这条记录的创建时间（毫秒）。0 表示旧数据没有记录，或新稿还没填第一个值。
+     * 同一天多次记录靠它排序；编辑旧记录时不能改成“现在”，否则会把旧记录顶到当天最后。
+     */
+    var createdAt: Long by mutableStateOf(initialCreatedAt)
+        private set
 
     /** 单科排名（1 起）。没填分数时不会被写进记录。 */
     private val ranks: SnapshotStateMap<Subject, Int?> =
@@ -145,7 +168,14 @@ internal class EntryDraftState private constructor(
             if (raw == null && assigned == null) return@mapNotNull null
             SubjectScore(subject = subject, raw = raw, assigned = assigned, rank = ranks[subject])
         }.associateBy { it.subject }
-        return ScoreSheet(id = id, date = date, scores = scores, note = note, totalRank = totalRank)
+        return ScoreSheet(
+            id = id,
+            date = date,
+            scores = scores,
+            note = note,
+            totalRank = totalRank,
+            createdAt = createdAt,
+        )
     }
 
     // ---------- 写 ----------
@@ -160,6 +190,7 @@ internal class EntryDraftState private constructor(
      */
     fun setValue(key: FieldKey, value: Int?) {
         if (values[key] == value) return
+        if (createdAt == 0L && !persisted) createdAt = System.currentTimeMillis()
         values[key] = value
         if (isLinked(key.subject) && key.subject.hasAssigned) {
             val other = FieldKey(
@@ -187,7 +218,8 @@ internal class EntryDraftState private constructor(
     fun setLinked(subject: Subject, value: Boolean) {
         if (isLinked(subject) == value) return
         linkedState[subject] = value
-        revision++
+        // 联动开关是用户偏好，由 AppRoot 写进设置；它不改变当前这条记录，
+        // 所以不触发记录自动保存（否则每切一次开关都会白写一遍 DataStore）。
     }
 
     /** 单科排名。只接受 >=1 的值；null 表示清除。 */
@@ -225,7 +257,8 @@ internal class EntryDraftState private constructor(
      */
     fun switchDate(iso: String) {
         if (dateIso == iso) return
-        if (hasAnyValue()) {
+        // 已落库的空记录也要换 id：closeDraft 会把它删掉，新日期上的输入必须是新记录。
+        if (hasAnyValue() || persisted) {
             id = UUID.randomUUID().toString()
             values.keys.forEach { key -> values[key] = null }
             active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
@@ -233,9 +266,11 @@ internal class EntryDraftState private constructor(
             totalRank = null
             persisted = false
             note = ""
+            createdAt = 0L
         }
         dateIso = iso
         revision++
+        savedRevision = revision
     }
 
     /**
@@ -246,6 +281,7 @@ internal class EntryDraftState private constructor(
         id = sheet.id
         dateIso = sheet.date.toString()
         note = sheet.note
+        createdAt = sheet.createdAt
         Subject.ORDER.forEach { subject ->
             val score = sheet.scoreOf(subject)
             values[FieldKey(subject, FieldKind.RAW)] = score?.raw
@@ -263,6 +299,7 @@ internal class EntryDraftState private constructor(
         totalRank = sheet.totalRank
         persisted = true
         revision++
+        savedRevision = revision
     }
 
     /** 稿子为空时用持久化数据播种：今天已经有记录就续写它（包括半条），否则留空。 */
@@ -271,6 +308,7 @@ internal class EntryDraftState private constructor(
         if (sheet == null || hasAnyValue()) return
         loadSheet(sheet)
         revision = 0
+        savedRevision = 0
     }
 
     /**
@@ -286,18 +324,49 @@ internal class EntryDraftState private constructor(
         totalRank = null
         persisted = false
         note = ""
+        createdAt = System.currentTimeMillis()
         revision = 0
+        savedRevision = 0
         seeded = true
     }
 
-    /** 落库成功后由 AppRoot 调用。 */
-    fun markPersisted() {
+    /**
+     * 落库成功后由 AppRoot 调用。
+     *
+     * 只更新“这次保存对应的 revision”；如果保存期间用户又改了，[dirty] 仍为 true，
+     * 自动保存会继续处理更新的那一版。
+     */
+    fun markPersisted(sheetId: String, sheetDateIso: String, revisionAtSave: Int) {
+        if (id != sheetId || dateIso != sheetDateIso) return
         persisted = true
+        if (revisionAtSave > savedRevision) savedRevision = revisionAtSave
     }
 
     /** 记录被删掉（或清空）后由 AppRoot 调用。 */
-    fun markCleared() {
+    fun markCleared(sheetId: String, revisionAtClear: Int) {
+        if (id != sheetId) return
+        // 旧 id 已经删了，换一个新 id：之后用户再填分数就是一条新记录，
+        // 不会用旧 id 把刚删掉的那条“复活”，也避免 AppRoot 的删除墓碑挡住新稿保存。
+        id = UUID.randomUUID().toString()
+        // 清空的是整条记录，排名/备注/创建时间不能留给下一条新记录。
+        ranks.keys.forEach { subject -> ranks[subject] = null }
+        totalRank = null
+        note = ""
+        active.keys.forEach { subject -> active[subject] = FieldKind.RAW }
+        createdAt = if (hasAnyValue()) System.currentTimeMillis() else 0L
         persisted = false
+        if (revisionAtClear > savedRevision) savedRevision = revisionAtClear
+    }
+
+    /**
+     * 让自动保存再跑一次。
+     *
+     * 保存期间草稿如果换了 id（清空后重新填、或删除后重建），在途的那次保存会按
+     * requireSameDraft 丢弃；此时新稿若还有未保存修改，需要主动制造一次 revision 变化，
+     * 否则 snapshotFlow 不会再次发射，新填的分数就留在内存里了。
+     */
+    fun requestSave() {
+        revision++
     }
 
     /**
@@ -306,6 +375,7 @@ internal class EntryDraftState private constructor(
      */
     fun reuseFrom(sheet: ScoreSheet) {
         if (!sheet.isComplete || hasAnyValue() || persisted) return
+        if (createdAt == 0L) createdAt = System.currentTimeMillis()
         Subject.ORDER.forEach { subject ->
             val score = sheet.scoreOf(subject)
             values[FieldKey(subject, FieldKind.RAW)] = score?.raw
@@ -327,7 +397,7 @@ internal class EntryDraftState private constructor(
 
     companion object {
         /** Bundle 里的布局版本。改了布局就 +1，旧布局直接放弃（宁可空草稿也不还原错数据）。 */
-        private const val SAVER_VERSION = "v3"
+        private const val SAVER_VERSION = "v4"
 
         fun empty(today: LocalDate, linked: Map<Subject, Boolean> = emptyMap()): EntryDraftState {
             val values = mutableStateMapOf<FieldKey, Int?>()
@@ -353,7 +423,7 @@ internal class EntryDraftState private constructor(
         /**
          * Bundle 里只存字符串（一定可序列化），顺序：
          * 版本, id, 日期, 已落库, 已播种, 6 个卷面分, 2 个赋分, 6 个主动方, 6 个联动, 备注,
-         * 6 个单科排名, 总分排名。
+         * 6 个单科排名, 总分排名, 创建时间, revision, savedRevision。
          * 顺序由 [Subject.ORDER] / [Subject.hasAssigned] 唯一决定，还原一定对得上。
          */
         val Saver: Saver<EntryDraftState, Any> = listSaver(
@@ -372,6 +442,9 @@ internal class EntryDraftState private constructor(
                     add(draft.note)
                     Subject.ORDER.forEach { add(draft.rankOf(it)?.toString().orEmpty()) }
                     add(draft.totalRank?.toString().orEmpty())
+                    add(draft.createdAt.toString())
+                    add(draft.revision.toString())
+                    add(draft.savedRevision.toString())
                 }
             },
             restore = { saved ->
@@ -385,8 +458,12 @@ internal class EntryDraftState private constructor(
                 val noteIndex = linkedBase + rawCount
                 val rankBase = noteIndex + 1
                 val totalRankIndex = rankBase + rawCount
+                val createdAtIndex = totalRankIndex + 1
+                val revisionIndex = createdAtIndex + 1
+                val savedRevisionIndex = revisionIndex + 1
                 fun at(index: Int): String = saved.getOrNull(index) ?: ""
                 fun intAt(index: Int): Int? = at(index).takeIf { it.isNotBlank() }?.toIntOrNull()
+                fun longAt(index: Int): Long? = at(index).takeIf { it.isNotBlank() }?.toLongOrNull()
 
                 // 版本对不上（例如升级后系统恢复了旧版本留下的 Bundle）：给一份空草稿，
                 // 不要按新布局去读旧数据，否则日期/分数会错位。
@@ -421,6 +498,9 @@ internal class EntryDraftState private constructor(
                     initialNote = at(noteIndex),
                     initialRanks = ranks,
                     initialTotalRank = intAt(totalRankIndex),
+                    initialCreatedAt = longAt(createdAtIndex) ?: 0L,
+                    initialRevision = intAt(revisionIndex) ?: 0,
+                    initialSavedRevision = intAt(savedRevisionIndex) ?: 0,
                 ).also { it.seeded = at(4) == "1" }
             },
         )

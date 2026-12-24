@@ -7,7 +7,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 内置数据是广东物理类 750 分制 15 档（720→440 每 20 分），用户可改可增可删。
 
 ## 动手前必须知道
-1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（含资源自检：重复声明/悬空引用，这两类只有 aapt2 才会发现）（不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败），再 push 让 GitHub Actions 编。
+1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（类型检查 + core/entry/data 断言 + 资源自检：重复声明/悬空引用，这两类只有 aapt2 才会发现）（不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败），再 push 让 GitHub Actions 编。
 2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
@@ -20,6 +20,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 - `:core` 纯 Kotlin 零依赖 —— 目标线进阶、色阶阈值、双口径、统计。**改规则先改这里并补断言**
 - `:app` Compose UI（目标/趋势/录入/设置）+ AppWidget（RemoteViews+Bitmap）+ DataStore
 - 规则断言：`core/src/test/.../CoreSpec.kt`（JUnit 壳 + 离线 VerifyMain 双入口）
+- 录入/数据断言：`app/src/test/.../EntryStateSpec.kt`、`app/src/test/.../DataSpec.kt`（离线 `tools/entrycheck`、`tools/datacheck`）
 
 ## Git 流程（GitHub Flow）
 

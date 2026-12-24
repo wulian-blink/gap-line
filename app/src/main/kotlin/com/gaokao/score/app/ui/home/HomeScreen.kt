@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -32,28 +30,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
-import com.gaokao.score.app.ui.components.CollapsibleTopBar
-import com.gaokao.score.app.ui.components.PageDots
+import com.gaokao.score.app.ui.components.ScopeLabels
+import com.gaokao.score.app.ui.components.ScopePagerScaffold
 import com.gaokao.score.app.ui.components.rememberTopBarCollapsed
+import com.gaokao.score.app.ui.components.rememberScopePager
 import com.gaokao.score.app.ui.components.Sparkline
 import com.gaokao.score.app.ui.components.SubjectGapRow
+import com.gaokao.score.app.ui.components.formatSigned
 import com.gaokao.score.app.ui.components.gapScalePercent
+import com.gaokao.score.app.ui.components.scoreChangeColor
 import com.gaokao.score.app.ui.effects
 import com.gaokao.score.app.ui.spatial
 import com.gaokao.score.app.ui.theme.Spacing
@@ -64,11 +60,7 @@ import com.gaokao.score.core.Level
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.Subject
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /** 卡片内部的层间距。 */
 private val InnerGap = 8.dp
@@ -83,9 +75,6 @@ private val ProgressHeight = 8.dp
 private val PillPaddingH = 12.dp
 private val PillPaddingV = 6.dp
 
-/** 首页的 7 个 scope：0 = 总分，1..6 = 六科。 */
-private val ScopeLabels: List<String> = listOf("总分") + Subject.ORDER.map { it.label }
-
 /** 首页：总分 + 6 科的“现在”视图，点状二级页左右切换。 */
 @Composable
 public fun HomeScreen(
@@ -96,56 +85,15 @@ public fun HomeScreen(
     onOpenTrend: (Subject) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val safeScope = scope.coerceIn(0, ScopeLabels.lastIndex)
-    val pagerState = rememberPagerState(initialPage = safeScope, pageCount = { ScopeLabels.size })
-    val coroutine = rememberCoroutineScope()
-    var previewJob by remember { mutableStateOf<Job?>(null) }
-    var scopeFromPager by remember { mutableStateOf<Int?>(null) }
-    var firstScopePass by remember { mutableStateOf(true) }
     // 每个二级页各自一份纵向滚动状态：不让页与页共用同一个滚动偏移，
     // 切页时新页也从顶部开始（之前的 bug：切过去会停在上一页滚到的位置）。
     val scrollStates = remember { List(ScopeLabels.size) { ScrollState(0) } }
-
-    LaunchedEffect(pagerState) {
-        var previous = pagerState.settledPage
-        snapshotFlow {
-            // 拖动/滑行途中 settledPage 会跟着 currentPage 或动画目标页变；
-            // 这时回写 scope 会让父层重组，进而打断正在进行的滑动。
-            if (pagerState.isScrollInProgress) null else pagerState.settledPage
-        }
-            .filterNotNull()
-            .distinctUntilChanged()
-            .collect { page ->
-                if (page != previous) {
-                    // 离开旧页时把它归零，回来时自然在顶部；不在到达新页后硬跳，避免闪一下。
-                    scrollStates[previous].scrollTo(0)
-                    previous = page
-                    // 只有用户真的换了页才回写 scope。首次进入时 pager 可能还停在旧页，
-                    // 那一帧不能把上层共享的 scope 覆盖成旧页（否则“看完整趋势”会跳错科目）。
-                    scopeFromPager = page
-                    onScopeChange(page)
-                }
-            }
-    }
-    LaunchedEffect(safeScope) {
-        // pager 自己停稳后回写的 scope 不用再对齐：它已经在整页上，
-        // 此时再 scrollToPage 会把用户紧接着开始的下一次滑动取消掉。
-        val fromPager = scopeFromPager == safeScope
-        scopeFromPager = null
-        if (fromPager) {
-            firstScopePass = false
-            return@LaunchedEffect
-        }
-        // 首次组合（含从其它页签切回后恢复的 PagerState）可能停在旧页或半截偏移；
-        // 之后只有外部入口改了 scope 才需要对齐，且不再检查 offsetFraction。
-        if (pagerState.currentPage != safeScope ||
-            pagerState.settledPage != safeScope ||
-            (firstScopePass && pagerState.currentPageOffsetFraction != 0f)
-        ) {
-            pagerState.scrollToPage(safeScope)
-        }
-        firstScopePass = false
-    }
+    val pagerState = rememberScopePager(
+        scope = scope,
+        onScopeChange = onScopeChange,
+        onPageLeft = { index -> scrollStates[index].scrollTo(0) },
+    )
+    val coroutine = rememberCoroutineScope()
 
     // 当前页纵向滚动超过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
     val topBarCollapsed = rememberTopBarCollapsed {
@@ -156,72 +104,42 @@ public fun HomeScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        CollapsibleTopBar(
-            collapsed = topBarCollapsed,
-            header = {
-                HomeHeader(
-                    daysLeft = snapshot.daysLeft,
-                    streak = snapshot.streak,
-                    modifier = Modifier.padding(
-                        start = Spacing.Page,
-                        end = Spacing.Page,
-                        top = Spacing.Page,
-                        bottom = 4.dp,
-                    ),
-                )
-            },
-            dots = {
-                PageDots(
-                    labels = ScopeLabels,
-                    current = pagerState.currentPage.coerceIn(0, ScopeLabels.lastIndex),
-                    onJump = { index -> coroutine.launch { pagerState.animateScrollToPage(index) } },
-                    onPreview = { index ->
-                        previewJob?.cancel()
-                        previewJob = coroutine.launch { pagerState.scrollToPage(index) }
-                    },
-                    modifier = Modifier.padding(horizontal = Spacing.Page),
-                )
-            },
-        )
-        HorizontalPager(
-            state = pagerState,
-            key = { it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            beyondViewportPageCount = 0,
-        ) { index ->
-            // 滑动时页面轻微淡出，停稳回到 1；和横向位移一起构成“换页了”的反馈。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val offset = index - (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                        alpha = 1f - 0.22f * abs(offset).coerceAtMost(1f)
-                    },
-            ) {
-                if (index == 0) {
-                    HomeTotalPage(
-                        snapshot = snapshot,
-                        scrollState = scrollStates[0],
-                        onAddRecord = onAddRecord,
-                        onOpenSubject = { subject ->
-                            val target = Subject.ORDER.indexOf(subject) + 1
-                            if (target > 0) {
-                                coroutine.launch { pagerState.animateScrollToPage(target) }
-                            }
-                        },
-                    )
-                } else {
-                    HomeSubjectPage(
-                        snapshot = snapshot,
-                        subject = Subject.ORDER[index - 1],
-                        scrollState = scrollStates[index],
-                        onOpenTrend = onOpenTrend,
-                    )
-                }
-            }
+    ScopePagerScaffold(
+        pagerState = pagerState,
+        collapsed = topBarCollapsed,
+        modifier = modifier,
+        header = {
+            HomeHeader(
+                daysLeft = snapshot.daysLeft,
+                streak = snapshot.streak,
+                modifier = Modifier.padding(
+                    start = Spacing.Page,
+                    end = Spacing.Page,
+                    top = Spacing.Page,
+                    bottom = 4.dp,
+                ),
+            )
+        },
+    ) { index, pager ->
+        if (index == 0) {
+            HomeTotalPage(
+                snapshot = snapshot,
+                scrollState = scrollStates[0],
+                onAddRecord = onAddRecord,
+                onOpenSubject = { subject ->
+                    val target = Subject.ORDER.indexOf(subject) + 1
+                    if (target > 0) {
+                        coroutine.launch { pager.animateScrollToPage(target) }
+                    }
+                },
+            )
+        } else {
+            HomeSubjectPage(
+                snapshot = snapshot,
+                subject = Subject.ORDER[index - 1],
+                scrollState = scrollStates[index],
+                onOpenTrend = onOpenTrend,
+            )
         }
     }
 }
@@ -270,7 +188,8 @@ private fun HomeSubjectPage(
 ) {
     val summary = snapshot.subjectStats[subject]
     val latest = summary?.latest
-    val targetLine = snapshot.assessment?.targetLine
+    val assessment = snapshot.assessment
+    val targetLine = assessment?.targetLine
     val target = targetLine?.targetOf(subject, snapshot.basis)
     val comparison = latest?.let {
         ScoreEngine.compareSubject(subject, it.value, targetLine, snapshot.basis)
@@ -333,7 +252,7 @@ private fun HomeSubjectPage(
                                 Text(
                                     text = "较上次 ${formatSigned(delta)}",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = deltaColor(delta),
+                                    color = scoreChangeColor(delta),
                                 )
                             }
                         }
@@ -347,7 +266,11 @@ private fun HomeSubjectPage(
                         )
                     } else {
                         Text(
-                            text = "还没有六科完整成绩，暂时没有目标线。",
+                            text = when {
+                                assessment == null -> "还没有六科完整成绩，暂时没有目标线。"
+                                assessment.isCapped -> "已跨过最高档，当前没有下一档目标。"
+                                else -> "当前口径下这一科没有目标分。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -721,13 +644,4 @@ private fun deltaText(delta: Int): String = when {
     delta > 0 -> "还差 $delta 分"
     delta < 0 -> "超出 ${-delta} 分"
     else -> "正好压线"
-}
-
-private fun formatSigned(value: Int): String = if (value > 0) "+$value" else value.toString()
-
-@Composable
-private fun deltaColor(delta: Int): Color = when {
-    delta > 0 -> MaterialTheme.colorScheme.primary
-    delta < 0 -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }

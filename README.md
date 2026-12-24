@@ -19,7 +19,7 @@
 ## 验证
 
 ```bash
-tools/typecheck/typecheck.sh   # 手机/无 SDK 环境也能跑：core 规则断言 + app 类型检查
+tools/typecheck/run.sh   # 手机/无 SDK：类型检查 + core/entry/data 断言 + 资源自检
 ```
 
 ## 开发与构建

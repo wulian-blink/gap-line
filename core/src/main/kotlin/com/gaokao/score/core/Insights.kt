@@ -50,7 +50,7 @@ public object Insights {
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): Insight {
-        val complete = sheets.filter { it.isComplete }.sortedBy { it.date }
+        val complete = SheetOrder.sorted(sheets.filter { it.isComplete })
         val latest = complete.lastOrNull()
             ?: return Insight(null, emptyList(), null, emptyList())
         val assessment = ScoreEngine.assess(latest, lines, basis)

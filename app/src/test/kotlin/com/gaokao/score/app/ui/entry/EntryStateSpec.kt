@@ -39,6 +39,7 @@ public object EntryStateSpec {
         newRecord()
         ranksAndReuse()
         seed()
+        persistence()
         observability()
         slots()
         return failures.toList()
@@ -329,6 +330,76 @@ public object EntryStateSpec {
     }
 
     /**
+     * 自动保存的进度必须按 revision 记，而不是一个“存过/没存过”的布尔：
+     * 保存期间用户又改了一格时，旧实现会把整条记录标成已保存，最后一格就再也不落库。
+     */
+    private fun persistence() {
+        val today = LocalDate.of(2026, 12, 6)
+        val draft = EntryDraftState.empty(today)
+        expectEq("持久化-初始不脏", false, draft.dirty)
+
+        draft.setValue(rawKey(Subject.CHINESE), 100)
+        expectEq("持久化-改动后脏", true, draft.dirty)
+        val rev1 = draft.revision
+        draft.markPersisted(draft.id, draft.dateIso, rev1)
+        expectEq("持久化-保存后干净", false, draft.dirty)
+
+        // 保存期间又改了一格：保存完成时只能推进到旧 revision，剩余修改仍是脏的
+        draft.setValue(rawKey(Subject.CHINESE), 101)
+        val rev2 = draft.revision
+        draft.markPersisted(draft.id, draft.dateIso, rev2 - 1)
+        expectEq("持久化-保存期间再改仍脏", true, draft.dirty)
+        draft.markPersisted(draft.id, draft.dateIso, rev2)
+        expectEq("持久化-再保存后干净", false, draft.dirty)
+
+        // 清空已落库记录后，删除成功才算干净；id 对不上不能影响当前稿
+        draft.setValue(rawKey(Subject.CHINESE), null)
+        val rev3 = draft.revision
+        draft.markCleared("someone-else", rev3)
+        expectEq("持久化-别的 id 不影响本稿", true, draft.dirty)
+        val clearedId = draft.id
+        draft.markCleared(draft.id, rev3)
+        expectEq("持久化-清空后干净", false, draft.dirty)
+        expectEq("持久化-清空后未落库", false, draft.persisted)
+        expect("持久化-清空后换新 id", draft.id != clearedId)
+
+        // 清空 = 删除整条记录：排名/备注/创建时间不能留给下一条新记录
+        val cleared = EntryDraftState.empty(today)
+        cleared.setValue(rawKey(Subject.CHINESE), 100)
+        cleared.setRank(Subject.CHINESE, 12)
+        cleared.updateTotalRank(120)
+        val clearedOldId = cleared.id
+        cleared.setValue(rawKey(Subject.CHINESE), null)
+        cleared.markCleared(clearedOldId, cleared.revision)
+        expectEq("持久化-清空单科排名", null, cleared.rankOf(Subject.CHINESE))
+        expectEq("持久化-清空总分排名", null, cleared.totalRank)
+        expectEq("持久化-清空创建时间", 0L, cleared.createdAt)
+
+        // 创建时间：空稿为 0，第一个值写入后固定，载入旧记录时原样保留
+        val fresh = EntryDraftState.empty(today)
+        expectEq("创建时间-空稿", 0L, fresh.createdAt)
+        fresh.setValue(rawKey(Subject.CHINESE), 90)
+        expect("创建时间-首次填分后非 0", fresh.createdAt > 0L)
+        val sheet = fresh.toSheet()
+        expectEq("创建时间-写入记录", fresh.createdAt, sheet?.createdAt)
+        val loaded = EntryDraftState.empty(today)
+        loaded.loadSheet(
+            ScoreSheet.of(
+                id = "old",
+                date = today,
+                raws = Subject.ORDER.associateWith { 90 },
+                createdAt = 123L,
+            ),
+        )
+        expectEq("创建时间-载入保留", 123L, loaded.createdAt)
+        expectEq("创建时间-载入后不脏", false, loaded.dirty)
+
+        val beforeRequest = fresh.revision
+        fresh.requestSave()
+        expectEq("请求保存-递增 revision", beforeRequest + 1, fresh.revision)
+    }
+
+    /**
      * 回归断言：草稿里"界面看得见"的字段必须是快照状态（mutableStateOf），不能是普通 var。
      *
      * 踩过的坑：dateIso / linked / revision 曾经是普通 var，于是
@@ -359,10 +430,12 @@ public object EntryStateSpec {
             expect("可观察-换日期带 revision", dateChanges >= 2) { "changed=<$dateChanges>" }
 
             // 联动：按科开关 + revision
+            val beforeLink = draft.revision
             val linkChanges = write { draft.setLinked(Subject.CHEMISTRY, false) }
             expectEq("可观察-切联动生效", false, draft.isLinked(Subject.CHEMISTRY))
             expect("可观察-切联动进快照", linkChanges > 0) { "changed=<$linkChanges>" }
-            expect("可观察-切联动带 revision", linkChanges >= 2) { "changed=<$linkChanges>" }
+            // 联动是用户偏好（AppRoot 写设置），不是当前记录的内容变化，不该触发自动保存
+            expectEq("可观察-切联动不触发记录保存", beforeLink, draft.revision)
 
             val before = draft.revision
             write { draft.setValue(rawKey(Subject.CHINESE), 80) }

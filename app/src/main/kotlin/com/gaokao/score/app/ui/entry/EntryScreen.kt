@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,7 @@ import com.gaokao.score.app.ui.theme.gapColor
 import com.gaokao.score.core.AssignScore
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
+import com.gaokao.score.core.ScoreLine
 import com.gaokao.score.core.Subject
 import java.time.Instant
 import java.time.LocalDate
@@ -129,8 +131,34 @@ internal fun EntryScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    // 这些值由草稿派生，但只关心“是否完成/有没有值/点栏填没填/当前目标线”。
+    // 如果直接在父级读 draft.isComplete()/hasAnyValue()，每滚一格都会让整个录入页重组
+    // （包括 pager 和所有可见卡片）；derivedStateOf 只在派生结果真的变化时才通知。
+    val complete by remember { derivedStateOf { draft.isComplete() } }
+    val hasAnyValue by remember { derivedStateOf { draft.hasAnyValue() } }
+    val enteredCount by remember { derivedStateOf { draft.enteredCount() } }
+    val dotFilled by remember {
+        derivedStateOf {
+            Subject.ORDER.map { subject ->
+                draft.rawOf(subject) != null || draft.assignedOf(subject) != null
+            } + if (complete) listOf(true) else emptyList()
+        }
+    }
+    // 录入页的目标线要跟着“正在编辑的这份草稿”走，而不是最近一次已保存的完整记录。
+    // 例如上次 500 分（目标 520），这次录到 560 分时目标应自动进阶到 580。
+    // 草稿还没填满六科时没有合法总分，退回最近一次完整记录的目标线。
+    val draftTargetLine by remember(snapshot.lines, snapshot.basis, snapshot.assessment) {
+        derivedStateOf {
+            val sheet = draft.toSheet()
+            if (sheet != null && sheet.isComplete) {
+                ScoreEngine.pickTargetLine(snapshot.lines, sheet.total(snapshot.basis))
+            } else {
+                snapshot.assessment?.targetLine
+            }
+        }
+    }
     val pagerState = rememberPagerState(
-        pageCount = { if (draft.isComplete()) Subject.ORDER.size + 1 else Subject.ORDER.size },
+        pageCount = { if (complete) Subject.ORDER.size + 1 else Subject.ORDER.size },
     )
     var showDatePicker by remember { mutableStateOf(false) }
     var keypadTarget by remember { mutableStateOf<FieldKey?>(null) }
@@ -158,18 +186,15 @@ internal fun EntryScreen(
     val date = remember(draft.dateIso) {
         runCatching { LocalDate.parse(draft.dateIso) }.getOrNull() ?: LocalDate.now()
     }
-    val labels = Subject.ORDER.map { it.label } +
-        if (draft.isComplete()) listOf("总分排名") else emptyList()
-    val dotFilled = Subject.ORDER.map {
-        draft.rawOf(it) != null || draft.assignedOf(it) != null
-    } +
-        if (draft.isComplete()) listOf(true) else emptyList()
+    val labels = remember(complete) {
+        Subject.ORDER.map { it.label } + if (complete) listOf("总分排名") else emptyList()
+    }
     val currentPage = pagerState.currentPage.coerceIn(0, labels.lastIndex)
-    val canReuse = !draft.persisted && !draft.hasAnyValue() && snapshot.latest != null
+    val canReuse = !draft.persisted && !hasAnyValue && snapshot.latest != null
 
     // 清空任一科后第 7 页会收起：别让 pager 停在一个已经不存在的页上。
-    LaunchedEffect(draft.isComplete()) {
-        if (!draft.isComplete() && pagerState.currentPage >= Subject.ORDER.size) {
+    LaunchedEffect(complete) {
+        if (!complete && pagerState.currentPage >= Subject.ORDER.size) {
             pagerState.scrollToPage(Subject.ORDER.size - 1)
         }
     }
@@ -190,8 +215,8 @@ internal fun EntryScreen(
                 )
                 // 半条也会自动落库，所以这里分两档：填满=已自动记录，没填满=已保存 N/6 科
                 val status = when {
-                    draft.isComplete() -> "已自动记录"
-                    draft.hasAnyValue() -> "已保存 ${draft.enteredCount()}/6 科"
+                    complete -> "已自动记录"
+                    hasAnyValue -> "已保存 $enteredCount/6 科"
                     else -> null
                 }
                 if (status != null) {
@@ -291,6 +316,7 @@ internal fun EntryScreen(
                         active = index == pagerState.settledPage,
                         draft = draft,
                         snapshot = snapshot,
+                        targetLine = draftTargetLine,
                         shakeSubject = shakeSubject,
                         shakeToken = shakeToken,
                         onOpenKeypad = { key ->
@@ -307,6 +333,7 @@ internal fun EntryScreen(
                     TotalRankPage(
                         draft = draft,
                         snapshot = snapshot,
+                        targetLine = draftTargetLine,
                         onOpenRank = {
                             keypadTarget = null
                             rankTarget = RankTarget(null)
@@ -431,6 +458,7 @@ private fun SubjectCard(
     active: Boolean,
     draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
+    targetLine: ScoreLine?,
     shakeSubject: Subject?,
     shakeToken: Int,
     onOpenKeypad: (FieldKey) -> Unit,
@@ -588,6 +616,7 @@ private fun SubjectCard(
                     subject = subject,
                     draft = draft,
                     snapshot = snapshot,
+                    targetLine = targetLine,
                     onOpenRank = { onOpenRank(subject) },
                 )
             }
@@ -658,15 +687,16 @@ private fun GapFooter(
     subject: Subject,
     draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
+    targetLine: ScoreLine?,
     onOpenRank: () -> Unit,
 ) {
     val basis = snapshot.basis
-    val line = snapshot.assessment?.targetLine
     val actual = when {
-        subject.hasAssigned && basis == ScoreBasis.ASSIGNED -> draft.assignedOf(subject)
+        basis == ScoreBasis.RAW -> draft.rawOf(subject)
+        subject.hasAssigned -> draft.assignedOf(subject) ?: draft.rawOf(subject)
         else -> draft.rawOf(subject)
     }
-    val comparison = actual?.let { ScoreEngine.compareSubject(subject, it, line, basis) }
+    val comparison = actual?.let { ScoreEngine.compareSubject(subject, it, targetLine, basis) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -725,11 +755,12 @@ private fun GapFooter(
 private fun TotalRankPage(
     draft: EntryDraftState,
     snapshot: ScoreService.Snapshot,
+    targetLine: ScoreLine?,
     onOpenRank: () -> Unit,
 ) {
     val sheet = draft.toSheet()
     val total = sheet?.total(snapshot.basis) ?: 0
-    val target = ScoreEngine.pickTargetLine(snapshot.lines, total)
+    val target = targetLine
     val delta = target?.let { it.total - total }
     Card(
         modifier = Modifier.fillMaxSize(),
