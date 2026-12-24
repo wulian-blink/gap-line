@@ -303,3 +303,42 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   没有总人数就不算百分比、不做归一化；排名趋势如果要画，必须标注“不同考试人数不同，仅参考”。
   名次颜色反转：名次变小 = 进步（绿色），不能沿用分数的 +绿/-红。
 - **沿用上次**：只复制六科分数，不复制排名/日期/备注；点完立即自动保存并给几秒撤销。
+
+## ADR-16 · 数据安全、记录顺序与写入路径收敛（v0.5.x 重构）
+
+背景：功能稳定后回看数据层，发现几条“平时不出事、出事就是丢数据”的路径，
+以及首页/趋势/录入里多份复制粘贴的状态机。这一轮不新增功能，只做结构性修复。
+
+决策：
+
+- **读取失败不再伪装成空数据**。`AppRepository.state` 现在返回 `AppDataState`：
+  JSON 损坏、数据版本比应用新、DataStore 读盘失败都会进入 `Failed`；
+  `update()` 遇到损坏数据直接抛 `DataCorruptionException`，绝不拿默认数据覆盖。
+  界面进入恢复页（重新读取 / 导入 zip / 确认重置），原始内容在用户确认前保持不动。
+- **导入先迁移再严格校验**。`DataMigrations` 负责 schemaVersion 推进；
+  `AppDataValidator` 在整体覆盖前检查 id 唯一、日期、分数范围、目标范围、口径、联动科目。
+  导入失败不会碰现有数据。`BackupManager` 的导入/导出都放行取消异常，不把协程取消当失败。
+- **schema v3**：`SheetDto.createdAt` 记录创建时间（毫秒，旧数据为 0）；
+  `SettingsDto.examDate` 改为可空，null = 自动取“下一个 6 月 7 日”（`ExamCalendar`）。
+  旧数据里的显式日期原样保留（迁移不猜测用户有没有改过），设置页提供“恢复自动”。
+- **记录顺序只有一个来源**：`SheetOrder` 按日期 + createdAt 排序，相同键稳定保留输入顺序。
+  `Stats`、`Insights`、`ScoreService` 全部走它，不再各自 `sortedBy { it.date }`。
+- **草稿自动保存按 revision 记账**：`EntryDraftState` 新增 `savedRevision` 与 `dirty`，
+  保存期间用户又改了，`markPersisted(…, revisionAtSave)` 只推进到旧版本，剩余修改继续保存；
+  从 Bundle 恢复的未保存草稿会在重启后补存。联动开关是设置偏好，不再触发记录自动保存。
+- **写入串行化 + 数据代际**：`AppRoot` 的自动保存、收尾、删除、导入都过同一把 `Mutex`；
+  导入会推进 `dataGeneration` 并重启自动保存 effect，旧草稿在途的写入看到代际变了就丢弃，
+  不会把旧记录写回刚导入的数据。导入/设置/分数线变更统一触发小组件刷新。
+- **日期不再只在数据变化时更新**：`rememberToday()` 在午夜和回到前台时更新，
+  首页倒计时、连续记录、考试日期都会跟着走。
+- **录入页派生状态**：完成/有值/已填科数/点栏/当前目标线改用 `derivedStateOf`，
+  滚一格不再重组整个录入页；目标线按“正在编辑的草稿总分”取，而不是最近一次已保存记录。
+- **UI 重复逻辑收敛**：首页/趋势共用 `rememberScopePager` + `ScopePagerScaffold`；
+  两处多选态共用 `RecordSelectionState` + `RecordSelectionHost`；
+  涨跌颜色共用 `scoreChangeColor` / `rankChangeColor`。
+- **小组件线程路径统一**：读盘与 `ScoreService.build` 在 IO，RemoteViews 组装与推送回主线程，
+  与 Provider 路径一致；设置/分数线/导入变化也会刷新小组件。
+
+代价：schema 从 2 升到 3，旧版 App 读到新备份会拒绝（这是设计好的）；
+`examDate` 从 String 变可空，旧版 App 解码新 JSON 可能失败，因此**不建议降级安装**。
+旧安装里写死的 `2027-06-07` 不会自动变成“跟随日期”，需要在设置里点一次“恢复自动”。

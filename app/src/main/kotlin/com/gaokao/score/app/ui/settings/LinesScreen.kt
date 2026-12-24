@@ -46,6 +46,7 @@ import com.gaokao.score.app.data.LineDto
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.data.TargetDto
 import com.gaokao.score.app.data.toDto
+import com.gaokao.score.app.ui.runCatchingCancellable
 import com.gaokao.score.core.DefaultScoreLines
 import com.gaokao.score.core.Subject
 import java.util.UUID
@@ -61,8 +62,9 @@ import kotlinx.coroutines.launch
 @Composable
 public fun LinesScreen(
     snapshot: ScoreService.Snapshot,
-    modifier: Modifier = Modifier,
+    onLinesChanged: () -> Unit,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val repository = remember { AppRepository.get(context) }
@@ -81,11 +83,20 @@ public fun LinesScreen(
 
     fun persist(transform: (List<LineDto>) -> List<LineDto>) {
         scope.launch {
-            repository.update { data ->
-                val base = data.lines.ifEmpty { DefaultScoreLines.ALL.map { it.toDto() } }
-                data.copy(lines = transform(base))
+            val result = runCatchingCancellable {
+                repository.update { data ->
+                    val base = data.lines.ifEmpty { DefaultScoreLines.ALL.map { it.toDto() } }
+                    data.copy(lines = transform(base))
+                }
             }
-            snackbarHostState.showSnackbar("分数线已保存")
+            if (result.isSuccess) {
+                onLinesChanged()
+                snackbarHostState.showSnackbar("分数线已保存")
+            } else {
+                snackbarHostState.showSnackbar(
+                    "保存失败：${result.exceptionOrNull()?.message ?: "未知错误"}",
+                )
+            }
         }
     }
 

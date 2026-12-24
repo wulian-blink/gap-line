@@ -2,6 +2,7 @@ package com.gaokao.score.app.data
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -29,6 +30,7 @@ public object BackupManager {
         ignoreUnknownKeys = true
         encodeDefaults = true
         prettyPrint = true
+        explicitNulls = false
     }
 
     public sealed interface ImportResult {
@@ -39,7 +41,7 @@ public object BackupManager {
     /** 导出为 zip 写入 [uri]（由系统文件选择器给出）。 */
     public suspend fun export(context: Context, data: AppData, uri: Uri): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val payload: String = json.encodeToString(AppData.serializer(), data)
                 val readme: String = buildReadme(data)
                 val stream = context.contentResolver.openOutputStream(uri)
@@ -54,6 +56,11 @@ public object BackupManager {
                         zip.closeEntry()
                     }
                 }
+                Result.success(Unit)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                Result.failure(error)
             }
         }
 
@@ -66,6 +73,8 @@ public object BackupManager {
                 val text = String(bytes, Charsets.UTF_8)
                 val parsed: AppData = try {
                     json.decodeFromString(AppData.serializer(), text)
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Throwable) {
                     return@withContext ImportResult.Failure("data.json 解析失败：${error.message ?: "格式不正确"}")
                 }
@@ -74,11 +83,24 @@ public object BackupManager {
                         "备份版本（${parsed.schemaVersion}）比当前应用（${SCHEMA_VERSION}）新，请先升级应用",
                     )
                 }
+                if (parsed.schemaVersion < 0) {
+                    return@withContext ImportResult.Failure("备份版本无效：${parsed.schemaVersion}")
+                }
+                val migrated = DataMigrations.migrate(parsed)
+                val errors = AppDataValidator.validate(migrated)
+                if (errors.isNotEmpty()) {
+                    return@withContext ImportResult.Failure(
+                        "备份数据校验失败：" + errors.take(5).joinToString("；") +
+                            if (errors.size > 5) "（还有 ${errors.size - 5} 项）" else "",
+                    )
+                }
                 // 空备份（成绩和分数线都为空）是合法状态：用户可能就是清空后备份的。
                 // 是否覆盖由界面的确认弹窗决定，这里只保证文件结构可信。
-                // 旧版本备份（schemaVersion < 当前）在导入时直接归一到当前版本号，
-                // 缺失字段已由序列化默认值补齐，避免把旧版本号又写回存储。
-                ImportResult.Success(parsed.copy(schemaVersion = SCHEMA_VERSION))
+                // 旧版本备份（schemaVersion < 当前）已在 DataMigrations 中补齐默认字段，
+                // 避免把旧版本号又写回存储。
+                ImportResult.Success(migrated)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 ImportResult.Failure("读取压缩包失败：${error.message ?: "未知错误"}")
             }
@@ -124,11 +146,12 @@ public object BackupManager {
             appendLine("成绩记录：${data.sheets.size} 条")
             appendLine("分数线：${data.lines.size} 条")
             appendLine("展示口径：${data.settings.basis}")
-            appendLine("高考日期：${data.settings.examDate}")
+            appendLine("高考日期：${data.settings.examDate ?: "自动（下一个 6 月 7 日）"}")
             appendLine()
             appendLine("data.json 字段说明：")
             appendLine("- sheets[].scores[].raw      卷面原始分（可空：联动关掉时可能只填了赋分）")
             appendLine("- sheets[].scores[].assigned 赋分（仅化学/地理有）")
+            appendLine("- sheets[].createdAt     创建时间（毫秒，同一天多次记录排序用）")
             appendLine("- settings.linked            各科「卷面↔赋分」联动开关（缺省视为联动）")
             appendLine("- lines[].targets[]          该档位各科目标分（raw=原始分目标，assigned=赋分目标）")
             appendLine()

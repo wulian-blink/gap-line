@@ -18,6 +18,7 @@ import com.gaokao.score.core.Assessment
 import com.gaokao.score.core.ScoreLine
 import com.gaokao.score.core.ScoreSheet
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -97,26 +98,29 @@ public object WidgetUpdater {
      *
      * 需要从协程里调用（DataStore 读取是挂起函数）。
      *
-     * 调用方是 UI 的 rememberCoroutineScope（Main），所以整个函数体放在
-     * [Dispatchers.Default] 上跑：ScoreService.build + RemoteViews 组装 +
-     * Canvas 画趋势位图（最多 12 万像素）都是纯 CPU 活儿，留在主线程会让
-     * "保存成绩"那一刻掉一帧到几帧。
+     * 读盘与 ScoreService.build 放 IO，RemoteViews 组装与推送放主线程
+     * （与 Provider 路径一致）。位图最多 12 万像素，不能留在 UI 线程上画。
      * 注意 [update] 本身保持同步 —— Provider / Receiver 那条路径还需要它。
      */
     public suspend fun refreshAll(context: Context) {
-        withContext(Dispatchers.Default) {
-            val manager: AppWidgetManager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, ScoreWidgetProvider::class.java)
-            val ids: IntArray = manager.getAppWidgetIds(component)
-            if (ids.isEmpty()) return@withContext
-            val data = try {
-                AppRepository.get(context).current()
+        val manager: AppWidgetManager = AppWidgetManager.getInstance(context)
+        val component = ComponentName(context, ScoreWidgetProvider::class.java)
+        val ids: IntArray = manager.getAppWidgetIds(component)
+        if (ids.isEmpty()) return
+        val snapshot = withContext(Dispatchers.IO) {
+            try {
+                ScoreService.build(AppRepository.get(context).current())
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 // 读数据失败不应该影响 App 自身的保存流程
                 Log.w(TAG, "读取本地数据失败，跳过小组件刷新", error)
-                return@withContext
+                null
             }
-            update(context, manager, ids, ScoreService.build(data))
+        }
+        if (snapshot == null) return
+        withContext(Dispatchers.Main) {
+            update(context, manager, ids, snapshot)
         }
     }
 

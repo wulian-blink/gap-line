@@ -101,6 +101,9 @@ public object ScoreEngine {
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): Assessment {
+        // 未完整记录没有总分（见 ScoreSheet.totalOrNull）。这里直接拒绝，
+        // 避免调用方把半条记录按 0 分补齐后算出一个假的目标线和总分差。
+        require(sheet.isComplete) { "未完整记录不能做总分评估" }
         val actualTotal = sheet.total(basis)
         val target = pickTargetLine(lines, actualTotal)
         val achieved = highestAchievedLine(lines, actualTotal)

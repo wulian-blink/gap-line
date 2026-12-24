@@ -45,7 +45,9 @@ public data class SubjectScore(
     /** 该口径下是否真的有这一项分数（赋分视角下，物理/语数英没有独立的赋分）。 */
     public fun hasValue(basis: ScoreBasis): Boolean = when (basis) {
         ScoreBasis.RAW -> raw != null
-        ScoreBasis.ASSIGNED -> if (subject.hasAssigned) assigned != null else raw != null
+        // 赋分口径与 [value] 保持同一套回退规则：再选科目没填赋分时按卷面分算。
+        // 否则“总分按卷面分算”但单科趋势/统计又把这条记录丢掉，两个页面的结论会互相打架。
+        ScoreBasis.ASSIGNED -> if (subject.hasAssigned) (assigned ?: raw) != null else raw != null
     }
 }
 
@@ -59,9 +61,23 @@ public data class ScoreSheet(
     public val note: String = "",
     /** 总分排名（1 起）。只在六科完整时展示，未完整时保留但不参与分析。 */
     public val totalRank: Int? = null,
+    /**
+     * 创建时间（毫秒，0 表示旧数据没有记录）。
+     *
+     * 同一天可以记多次（「+」），所以“同一天里哪条更晚”不能靠列表顺序猜：
+     * 列表顺序会被导入、编辑、删除改变。排序统一用 [SheetOrder]（日期优先、创建时间其次），
+     * 两者都相同才退回稳定排序保留输入顺序。
+     */
+    public val createdAt: Long = 0L,
 ) {
     init {
         totalRank?.let { require(it >= 1) { "总分排名必须从 1 开始" } }
+        require(createdAt >= 0L) { "创建时间不能为负" }
+        scores.forEach { (subject, score) ->
+            require(subject == score.subject) {
+                "成绩表的键（${subject.label}）与 SubjectScore.subject（${score.subject.label}）不一致"
+            }
+        }
     }
     /**
      * 六科卷面分都填了才算一条完整记录。
@@ -113,19 +129,21 @@ public data class ScoreSheet(
             note: String = "",
             ranks: Map<Subject, Int> = emptyMap(),
             totalRank: Int? = null,
+            createdAt: Long = 0L,
         ): ScoreSheet = ScoreSheet(
             id = id,
             date = date,
-            scores = raws.mapValues { (subject, raw) ->
+            scores = (raws.keys + assigned.keys).associateWith { subject ->
                 SubjectScore(
                     subject = subject,
-                    raw = raw,
+                    raw = raws[subject],
                     assigned = assigned[subject],
                     rank = ranks[subject],
                 )
             },
             note = note,
             totalRank = totalRank,
+            createdAt = createdAt,
         )
     }
 }

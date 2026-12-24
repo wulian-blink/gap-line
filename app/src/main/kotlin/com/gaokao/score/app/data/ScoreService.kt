@@ -1,11 +1,13 @@
 package com.gaokao.score.app.data
 
 import com.gaokao.score.core.Assessment
+import com.gaokao.score.core.ExamCalendar
 import com.gaokao.score.core.Insights
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.ScoreLine
 import com.gaokao.score.core.ScoreSheet
+import com.gaokao.score.core.SheetOrder
 import com.gaokao.score.core.Stats
 import com.gaokao.score.core.Subject
 import java.time.LocalDate
@@ -45,21 +47,21 @@ public object ScoreService {
         val examDate: LocalDate,
         val daysLeft: Long,
         val improvement: Int?,
-    ) {
-        public val achievedCount: Int get() = lines.count { it.total <= (latest?.total(basis) ?: -1) }
-    }
+    )
 
     public fun build(data: AppData, today: LocalDate = LocalDate.now()): Snapshot {
         val lines = data.lines.toLines()
         val basis = basisFromKey(data.settings.basis)
-        // sortedBy 是稳定排序：同一天的多条记录保持"先记的在前"
-        val sheets = data.sheets.mapNotNull { it.toDomain() }.sortedBy { it.date }
+        // 日期 + createdAt 的唯一顺序；同一天的多条记录按创建时间，不再依赖列表顺序。
+        val sheets = SheetOrder.sorted(data.sheets.mapNotNull { it.toDomain() })
         val complete = sheets.filter { it.isComplete }
         val partial = sheets.filterNot { it.isComplete }.asReversed()
         val latest = complete.lastOrNull()
         val assessment = latest?.let { ScoreEngine.assess(it, lines, basis) }
-        val examDate = runCatching { LocalDate.parse(data.settings.examDate) }
-            .getOrDefault(LocalDate.of(today.year + 1, 6, 7))
+        // examDate 为空 = 自动取下一个 6 月 7 日；存了无效字符串也退回自动。
+        val examDate = data.settings.examDate
+            ?.let { raw -> runCatching { LocalDate.parse(raw) }.getOrNull() }
+            ?: ExamCalendar.nextExamDate(today)
         return Snapshot(
             data = data,
             lines = lines,

@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gaokao.score.app.data.AppDataState
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.ui.AppRoot
 import com.gaokao.score.app.ui.theme.GaokaoTheme
@@ -27,10 +28,11 @@ public class MainActivity : ComponentActivity() {
             // 所以这一份订阅放在主题外层；AppRoot 内部订阅的是同一份数据（DataStore 有缓存，
             // 不会重复读盘）。
             val repository = remember { AppRepository.get(applicationContext) }
-            val data by repository.data.collectAsStateWithLifecycle(initialValue = null)
+            val dataState by repository.state.collectAsStateWithLifecycle(initialValue = null)
+            val settings = (dataState as? AppDataState.Ready)?.data?.settings
             GaokaoTheme(
-                dynamicColor = data?.settings?.dynamicColor == true,
-                pureBlack = data?.settings?.pureBlack == true,
+                dynamicColor = settings?.dynamicColor == true,
+                pureBlack = settings?.pureBlack == true,
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

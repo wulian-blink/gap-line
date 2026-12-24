@@ -47,11 +47,11 @@ import com.gaokao.score.app.data.AppData
 import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.BackupManager
 import com.gaokao.score.app.data.ScoreService
-import com.gaokao.score.app.data.basisFromKey
+import com.gaokao.score.app.data.SettingsDto
 import com.gaokao.score.app.data.toKey
+import com.gaokao.score.app.ui.runCatchingCancellable
 import com.gaokao.score.core.ScoreBasis
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.launch
 
@@ -64,6 +64,8 @@ private const val MillisPerDay = 86_400_000L
 @Composable
 public fun SettingsScreen(
     snapshot: ScoreService.Snapshot,
+    onDataChanged: () -> Unit,
+    onImport: suspend (AppData) -> Result<Unit>,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -75,12 +77,30 @@ public fun SettingsScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
 
+    fun updateSettings(transform: (SettingsDto) -> SettingsDto) {
+        scope.launch {
+            val result = runCatchingCancellable {
+                repository.update { data ->
+                    data.copy(settings = transform(data.settings))
+                }
+            }
+            if (result.isSuccess) {
+                onDataChanged()
+            } else {
+                message = "保存设置失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
+            }
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val current = repository.current()
+            val current = runCatchingCancellable { repository.current() }.getOrElse { error ->
+                message = "导出失败：${error.message ?: "无法读取当前数据"}"
+                return@launch
+            }
             val result = BackupManager.export(context, current, uri)
             message = if (result.isSuccess) {
                 "已导出：成绩 ${current.sheets.size} 条，分数线 ${current.lines.size} 条"
@@ -109,6 +129,7 @@ public fun SettingsScreen(
         LinesScreen(
             snapshot = snapshot,
             modifier = modifier,
+            onLinesChanged = onDataChanged,
             onBack = { showLines = false },
         )
         return
@@ -131,13 +152,7 @@ public fun SettingsScreen(
                     ScoreBasis.values().forEach { basis ->
                         FilterChip(
                             selected = snapshot.basis == basis,
-                            onClick = {
-                                scope.launch {
-                                    repository.update { data ->
-                                        data.copy(settings = data.settings.copy(basis = basis.toKey()))
-                                    }
-                                }
-                            },
+                            onClick = { updateSettings { it.copy(basis = basis.toKey()) } },
                             label = { Text(basis.label) },
                         )
                     }
@@ -167,25 +182,13 @@ public fun SettingsScreen(
                     },
                     checked = settings.dynamicColor && canDynamic,
                     enabled = canDynamic,
-                    onCheckedChange = { value ->
-                        scope.launch {
-                            repository.update { data ->
-                                data.copy(settings = data.settings.copy(dynamicColor = value))
-                            }
-                        }
-                    },
+                    onCheckedChange = { value -> updateSettings { it.copy(dynamicColor = value) } },
                 )
                 SettingSwitchRow(
                     title = "纯黑背景",
                     subtitle = "深色模式下页面用纯黑，OLED 省电、夜里不刺眼；卡片仍比背景亮一档。",
                     checked = settings.pureBlack,
-                    onCheckedChange = { value ->
-                        scope.launch {
-                            repository.update { data ->
-                                data.copy(settings = data.settings.copy(pureBlack = value))
-                            }
-                        }
-                    },
+                    onCheckedChange = { value -> updateSettings { it.copy(pureBlack = value) } },
                 )
             }
         }
@@ -198,9 +201,18 @@ public fun SettingsScreen(
                 OutlinedButton(onClick = { showExamDatePicker = true }) {
                     Text("${snapshot.examDate}（点击修改）")
                 }
+                if (snapshot.data.settings.examDate != null) {
+                    TextButton(onClick = { updateSettings { it.copy(examDate = null) } }) {
+                        Text("恢复自动（下一个 6 月 7 日）")
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "距离高考还有 ${snapshot.daysLeft} 天",
+                    if (snapshot.daysLeft >= 0) {
+                        "距离高考还有 ${snapshot.daysLeft} 天"
+                    } else {
+                        "高考已过 ${-snapshot.daysLeft} 天"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -282,8 +294,7 @@ public fun SettingsScreen(
 
     // 高考日期选择：M3 的 DatePickerDialog（系统那套不跟主题色）。
     if (showExamDatePicker) {
-        val examDate = runCatching { LocalDate.parse(snapshot.data.settings.examDate) }
-            .getOrDefault(LocalDate.of(LocalDate.now().year + 1, 6, 7))
+        val examDate = snapshot.examDate
         val pickerState = rememberDatePickerState(
             // DatePicker 内部用 UTC 零点毫秒表示"哪一天"，这里也必须按 UTC 换算，否则差一天。
             initialSelectedDateMillis = examDate.toEpochDay() * MillisPerDay,
@@ -297,13 +308,7 @@ public fun SettingsScreen(
                             val picked = Instant.ofEpochMilli(millis)
                                 .atZone(ZoneOffset.UTC)
                                 .toLocalDate()
-                            scope.launch {
-                                repository.update { data ->
-                                    data.copy(
-                                        settings = data.settings.copy(examDate = picked.toString()),
-                                    )
-                                }
-                            }
+                            updateSettings { it.copy(examDate = picked.toString()) }
                         }
                         showExamDatePicker = false
                     },
@@ -333,13 +338,12 @@ public fun SettingsScreen(
                 TextButton(
                     onClick = {
                         scope.launch {
-                            repository.replaceAll(pending)
-                            try {
-                                com.gaokao.score.app.widget.WidgetUpdater.refreshAll(context)
-                            } catch (error: Throwable) {
-                                // 忽略：小组件刷新是尽力而为，导入本身已经成功
+                            val result = onImport(pending)
+                            message = if (result.isSuccess) {
+                                "已导入：成绩 ${pending.sheets.size} 条"
+                            } else {
+                                "导入失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
                             }
-                            message = "已导入：成绩 ${pending.sheets.size} 条"
                             pendingImport = null
                         }
                     },

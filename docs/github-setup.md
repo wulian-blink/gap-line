@@ -29,9 +29,10 @@ git push -u origin main
 `.github/workflows/android.yml` 在每次 push / PR / 手动触发时跑：
 
 1. JDK 21 + Android SDK（platform 37.1 / build-tools 37.0.0）+ Gradle 缓存
-2. `./gradlew :core:test` —— 规则引擎的 75 条断言（目标线进阶、色阶阈值、双口径、统计）
-3. `./gradlew :app:assembleDebug` —— 真正编译 Compose UI 与小组件
-4. 上传 `gaokao-score-debug` artifact（含 APK，保留 30 天）
+2. `./gradlew :core:test` —— core 规则断言（目标线进阶、色阶阈值、双口径、统计、排序、日期）
+3. `./gradlew :app:testDebugUnitTest` —— 录入状态机与数据层断言（草稿、迁移、导入校验、ScoreService）
+4. `./gradlew :app:assembleDebug` / `:app:assembleRelease` —— 真正编译 Compose UI 与小组件
+5. 上传 `gaokao-score-apk` artifact（含 debug/release APK，保留 30 天）
 
 ## 4. 手机怎么装
 

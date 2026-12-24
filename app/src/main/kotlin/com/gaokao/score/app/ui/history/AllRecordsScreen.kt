@@ -1,10 +1,5 @@
 package com.gaokao.score.app.ui.history
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,14 +19,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,15 +32,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
-import com.gaokao.score.app.ui.MotionTier
-import com.gaokao.score.app.ui.effects
-import com.gaokao.score.app.ui.spatial
 import com.gaokao.score.app.ui.theme.Spacing
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreSheet
@@ -67,24 +55,11 @@ internal fun AllRecordsScreen(
     onDeleteRecords: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val basis = snapshot.basis
     var filter by remember { mutableStateOf(RecordFilter.ALL) }
     var subjectFilter by remember { mutableStateOf<Subject?>(null) }
     var tableView by remember { mutableStateOf(false) }
-    var selecting by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var compareOpen by remember { mutableStateOf(false) }
-
-    fun exitSelection() {
-        selecting = false
-        selectedIds = emptySet()
-    }
-
-    fun toggle(id: String) {
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-    }
+    val selection = rememberRecordSelectionState()
 
     val all = remember(snapshot.sheets) { snapshot.sheets.asReversed() }
     val records = remember(all, filter, subjectFilter) {
@@ -99,15 +74,10 @@ internal fun AllRecordsScreen(
             typeOk && subjectOk
         }
     }
-    val selectedSheets = remember(selectedIds, all) { all.filter { it.id in selectedIds } }
     val completeAsc = snapshot.complete
     val prevComplete = remember(completeAsc) {
         completeAsc.mapIndexed { index, sheet -> sheet.id to completeAsc.getOrNull(index - 1) }.toMap()
     }
-
-    val barSlideSpec = spatial<IntOffset>(MotionTier.Default)
-    val barFadeInSpec = effects<Float>(MotionTier.Default)
-    val barFadeOutSpec = effects<Float>(MotionTier.Fast)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -178,24 +148,12 @@ internal fun AllRecordsScreen(
                 }
             }
 
-            AnimatedVisibility(
-                visible = selecting,
-                enter = slideInVertically(barSlideSpec) { -it } + fadeIn(barFadeInSpec),
-                exit = slideOutVertically(barSlideSpec) { -it } + fadeOut(barFadeOutSpec),
-            ) {
-                SelectionBar(
-                    count = selectedIds.size,
-                    actions = HistoryAction.entries.filter { selectedIds.size >= it.minSelection },
-                    onAction = { action ->
-                        when (action) {
-                            HistoryAction.DELETE -> confirmDelete = true
-                            HistoryAction.COMPARE -> compareOpen = true
-                            HistoryAction.EXPORT -> exportSelection(context, selectedSheets, basis)
-                        }
-                    },
-                    onCancel = { exitSelection() },
-                )
-            }
+            RecordSelectionHost(
+                state = selection,
+                allSheets = all,
+                basis = basis,
+                onDelete = onDeleteRecords,
+            )
 
             if (records.isEmpty()) {
                 Text(
@@ -208,14 +166,11 @@ internal fun AllRecordsScreen(
                 RecordTable(
                     records = records,
                     basis = basis,
-                    selectedIds = selectedIds,
+                    selectedIds = selection.selectedIds,
                     onRecordClick = { sheet ->
-                        if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
+                        if (selection.selecting) selection.toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
                     },
-                    onRecordLongClick = { sheet ->
-                        selecting = true
-                        selectedIds = selectedIds + sheet.id
-                    },
+                    onRecordLongClick = { sheet -> selection.start(sheet.id) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -240,30 +195,32 @@ internal fun AllRecordsScreen(
                                 basis = basis,
                                 prevTotal = prev?.total(basis),
                                 prevSheet = prev,
-                                selectionMode = selecting,
-                                selected = sheet.id in selectedIds,
+                                selectionMode = selection.selecting,
+                                selected = sheet.id in selection.selectedIds,
                                 onClick = {
-                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
+                                    if (selection.selecting) {
+                                        selection.toggle(sheet.id)
+                                    } else {
+                                        onOpenRecord(sheet, subjectFilter)
+                                    }
                                 },
-                                onLongClick = {
-                                    selecting = true
-                                    selectedIds = selectedIds + sheet.id
-                                },
+                                onLongClick = { selection.start(sheet.id) },
                                 modifier = Modifier.animateItem(),
                             )
                         } else {
                             PartialRecordCard(
                                 sheet = sheet,
                                 basis = basis,
-                                selectionMode = selecting,
-                                selected = sheet.id in selectedIds,
+                                selectionMode = selection.selecting,
+                                selected = sheet.id in selection.selectedIds,
                                 onClick = {
-                                    if (selecting) toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
+                                    if (selection.selecting) {
+                                        selection.toggle(sheet.id)
+                                    } else {
+                                        onOpenRecord(sheet, subjectFilter)
+                                    }
                                 },
-                                onLongClick = {
-                                    selecting = true
-                                    selectedIds = selectedIds + sheet.id
-                                },
+                                onLongClick = { selection.start(sheet.id) },
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -273,33 +230,6 @@ internal fun AllRecordsScreen(
         }
     }
 
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除记录") },
-            text = { Text("要删除选中的 ${selectedIds.size} 条记录吗？删除后无法恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteRecords(selectedIds)
-                        confirmDelete = false
-                        exitSelection()
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            },
-        )
-    }
-
-    if (compareOpen && selectedSheets.size >= 2) {
-        CompareDialog(
-            sheets = selectedSheets,
-            basis = basis,
-            onDismiss = { compareOpen = false },
-        )
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

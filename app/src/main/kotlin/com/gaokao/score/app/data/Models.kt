@@ -2,8 +2,13 @@ package com.gaokao.score.app.data
 
 import kotlinx.serialization.Serializable
 
-/** 数据版本。改动结构时 +1，导入时做兼容提示。 */
-public const val SCHEMA_VERSION: Int = 2
+/**
+ * 数据版本。改动结构时 +1，导入时做兼容提示。
+ *
+ * v3：记录增加 `createdAt`（同一天多次记录的唯一排序键）；
+ *     `settings.examDate` 改为可空，空表示“自动取下一个 6 月 7 日”。
+ */
+public const val SCHEMA_VERSION: Int = 3
 
 @Serializable
 public data class SubjectScoreDto(
@@ -23,6 +28,8 @@ public data class SheetDto(
     val note: String = "",
     /** 总分排名（1 起）。只在六科完整时展示；老数据缺省为 null。 */
     val totalRank: Int? = null,
+    /** 创建时间（毫秒）。v2 及更早的数据没有这个字段，读出为 0；同一天仍按列表顺序稳定排序。 */
+    val createdAt: Long = 0L,
 )
 
 @Serializable
@@ -44,8 +51,13 @@ public data class LineDto(
 public data class SettingsDto(
     /** "ASSIGNED" 或 "RAW"。 */
     val basis: String = "ASSIGNED",
-    /** 高考日期（ISO-8601，默认 6 月 7 日）。 */
-    val examDate: String = "2027-06-07",
+    /**
+     * 高考日期（ISO-8601）。null = 自动：取今天之后的下一个 6 月 7 日。
+     *
+     * 旧版本把默认值写死成 "2027-06-07"，所以老数据里这个字段通常是一个显式字符串。
+     * 迁移时**不猜测**用户有没有改过它，原样保留；设置页提供“恢复自动”入口。
+     */
+    val examDate: String? = null,
     /**
      * 每科「卷面 ↔ 赋分」联动开关，键是科目名（见 [com.gaokao.score.core.Subject]）。
      *
