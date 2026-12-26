@@ -25,7 +25,7 @@ import kotlinx.coroutines.sync.withLock
  * 录入状态机 + 协调器（DraftCoordinator）的离线校验。
  *
  * 纯 JVM 可跑（Compose Snapshot 和 kotlinx.coroutines 都是 JVM 可用实现）：
- * JUnit 包装见 EntryStateTest，本机走 `tools/entrycheck/check.sh`。
+ * JUnit 包装见 EntryStateTest，本机走 `tools/check.py --only entry`。
  */
 public object EntryStateSpec {
 

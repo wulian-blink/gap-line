@@ -70,20 +70,21 @@
 
 1. **规则引擎真跑**：用 `kotlinc` 直接编译 `:core` 并执行 `VerifyMain`（75 条断言）。
 2. **app 模块类型检查**：`classpath = android.jar + 从 AAR 抽出的 classes.jar + compose/serialization 编译器插件`，
-   `R` 用 `tools/typecheck/R.kt` 桩代替 aapt2 生成的版本。
+   `R` 用 `tools/R.kt` 桩代替 aapt2 生成的版本。
 
 ```bash
-tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typecheck
+tools/check.py           # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typecheck
 ```
 
-> 用 `run.sh` 而不是直接调 `typecheck.sh`：它用 `flock` 把整次检查串行化。
+> `check.py` 用 `flock` 把整次检查串行化。
 > 两个会话/成员同时跑会互相删掉 `$CACHE/out-*` 目录，得到假失败。
 
-`run.sh` 的实现已收拢到 `tools/checklib/check.py`，任一阶段可单独跑：
+`tools/` 只有两个文件：`check.py`（编排 + 版本解析 + 资源自检 + kotlinc 调用）和 `R.kt`（资源 id 桩）。
+任一阶段可单独跑：
 
 ```bash
-tools/typecheck/run.sh --only entry,data   # 自动补齐 deps/core 等依赖阶段
-tools/typecheck/run.sh --list              # 阶段与依赖关系：deps,res,core,app,tests,entry,data
+tools/check.py --only entry,data   # 自动补齐 deps/core 等依赖阶段
+tools/check.py --list              # 阶段与依赖关系：deps,res,core,app,tests,entry,data
 ```
 
 - **AI 契约**：stdout 非终端时逐行 NDJSON（每阶段一行 + 末尾 `result`），退出码 `0` 通过 /
@@ -91,8 +92,8 @@ tools/typecheck/run.sh --list              # 阶段与依赖关系：deps,res,co
   `file/line/col/message`，完整日志在 `log`。
 - **内容哈希缓存**：`$CACHE/stamp-<stage>.json` 记录输入哈希，源文件没变就跳过编译
   （core/entry/data 仍重跑断言）；`--force` 强制重编。
-- **入口**：`typecheck.sh`/`entrycheck/check.sh`/`datacheck/check.sh` 都只是 `run.sh --only …`
-  的兼容包装。
+- **离线驱动**：entry/data 的 `EntryCheck`/`DataCheck` 入口由 `check.py` 运行时写到 `$CACHE/gen/`，
+  不再占仓库文件。
 
 当前结果：**core 断言全过，app 0 error / 0 warning**。
 
@@ -215,7 +216,7 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   `Scaffold` 的 `contentWindowInsets`，底部 `NavigationBar` 自己吃 `navigationBars`；
   不再写 `window.statusBarColor` / `navigationBarColor`（API 35 起废弃且不生效），
   `Theme` 里只留"状态栏图标明暗跟随深浅色"。
-- **本机类型检查跟着升**（`tools/typecheck`）：AAR 清单与 `libs.versions.toml` 对齐，
+- **本机类型检查跟着升**（`tools/check.py`）：AAR 清单与 `libs.versions.toml` 对齐，
   `android.jar` 文件名带平台版本、Kotlin 编译器/插件缓存名带 Kotlin 版本——
   复用旧 jar 会报"module was compiled with an incompatible version of Kotlin"这种假失败。
 - **新增传递依赖要补进类型检查**：例如 `activity 1.13` 的 `ComponentActivity` 实现了
@@ -377,7 +378,7 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   - 所有 `update` 共享仓库内部 `writeMutex`，写入前统一过 `DataMigrations` + `AppDataValidator` + 域映射零丢失 round-trip 校验。本地读盘同样严格校验：任何记录/分数线损坏都进入 `Failed` 恢复页，**绝不由 Mapper `mapNotNull` 悄悄丢行后当作正常数据继续写库**（也不再因 `lines` 空而悄悄换内置默认 15 档）。恢复页的“重新读取”调 `repository.reload()` 重触发流，不再 `activity.recreate()`。
 - **schema v4 与纯 JVM 备份编解码 `BackupCodec`**：
   - v4 引入 `SettingsDto.examDateAuto`（nullable 以兼容 v3 缺字段解码；迁移后保证非 null）。`DataMigrations` 把 v1~v3 历史 `lines` 为空（旧含义=用内置默认）展开成真实的 15 档 DTO，保证此后删档位不会被“空即默认”复活。
-  - zip 编解码、迁移、校验放进零 Android 依赖的 `BackupCodec`，`tools/datacheck` 在纯 JVM 上直接跑真 zip 往返与畸形包断言（同名多个 `data.json`、超大前缀 bomb、缺 `schemaVersion`、未来版本、重复科目等）。
+  - zip 编解码、迁移、校验放进零 Android 依赖的 `BackupCodec`，`tools/check.py --only data` 在纯 JVM 上直接跑真 zip 往返与畸形包断言（同名多个 `data.json`、超大前缀 bomb、缺 `schemaVersion`、未来版本、重复科目等）。
   - SAF 导出优先 `openOutputStream(uri, "wt")` 截断写；不支持 `"wt"` 时回退 `ParcelFileDescriptor` + `channel.truncate(0)`。导出前协调器 `flush()` 落库草稿，保证导出的是刚输入的最新分数。
   - Manifest `android:allowBackup="false"`（避免系统云备份在用户不知情时恢复旧库，与隐私说明一致）。
 - **原始分口径目标线自洽**：
@@ -394,7 +395,7 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   - Bitmap 一律在 `Dispatchers.Default` 预渲染（`renderBitmaps`），主线程只组装 RemoteViews 与调 `updateAppWidget`（修掉旧版在主线程画 Bitmap 的自相矛盾）。
   - Provider/Receiver 使用 `goAsync` + `withTimeout(8_000)` + `finally { pendingResult.finish() }`，拿不到 `PendingResult` 直接放弃；Provider `onReceive` 只放行系统 widget 更新/尺寸变化广播。
 - **本机验证工具链加固（`tools/`）**：
-  - `resolve_versions.py` 从 `libs.versions.toml` + BOM POM 统一解析 Kotlin/coroutines/serialization/Compose AAR 坐标，不再在 3 个 shell 脚本里各写一份硬编码版本；
+  - `tools/check.py` 从 `libs.versions.toml` + BOM POM 统一解析 Kotlin/coroutines/serialization/Compose AAR 坐标，不再在 3 个 shell 脚本里各写一份硬编码版本；
   - 所有 kotlinc 调用走严格模式（退出码非 0 立即失败，绝不 `|| true`；classpath 精确来自 `libs-classpath.txt`，`android.jar` 放末尾防止它内置的 coroutines 类桩顶掉真 coroutines）；
-  - `run.sh` 现在依次跑：资源/清单/R 桩自检 → core 断言 → 全量 app 类型检查（0 warning 强制）→ 测试源码类型检查（`-Xfriend-paths`）→ `entrycheck`（含 DraftCoordinator 并发仿真）→ `datacheck`（含真 zip 测试）；
-  - `rescheck.py` 增加对 `AndroidManifest.xml` 资源引用与类路径、`R.kt` 桩与真实 `res/` 双向一致性、代码中 `R.*` 引用与桩一致性的检查。
+  - `tools/check.py` 依次跑：资源/清单/R 桩自检 → core 断言 → 全量 app 类型检查（0 warning 强制）→ 测试源码类型检查（`-Xfriend-paths`）→ 离线 entry 断言（含 DraftCoordinator 并发仿真）→ 离线 data 断言（含真 zip 测试）；
+  - 资源自检增加对 `AndroidManifest.xml` 资源引用与类路径、`tools/R.kt` 桩与真实 `res/` 双向一致性、代码中 `R.*` 引用与桩一致性的检查。

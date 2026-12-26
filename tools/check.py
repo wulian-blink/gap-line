@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""AI 优先的本机检查编排器（无 Android SDK 的手机环境）。
+"""AI 优先的本机检查器（无 Android SDK 的手机环境）——tools/ 目录唯一脚本。
 
-用法（统一入口 tools/typecheck/run.sh）：
-  tools/typecheck/run.sh                      # 全量检查
-  tools/typecheck/run.sh --only entry,data    # 只跑指定阶段（自动补齐依赖阶段）
-  tools/typecheck/run.sh --only app --force   # 忽略内容哈希缓存，强制重编
-  tools/typecheck/run.sh --list               # 列出阶段与依赖
-  tools/typecheck/run.sh --format text        # 强制人类可读输出
+用法（tools/ 下只有本文件和 R.kt）：
+  tools/check.py                      # 全量检查
+  tools/check.py --only entry,data    # 只跑指定阶段（自动补齐依赖阶段）
+  tools/check.py --only app --force   # 忽略内容哈希缓存，强制重编
+  tools/check.py --list               # 列出阶段与依赖
+  tools/check.py --format text        # 强制人类可读输出
+
+本文件包含：版本解析（读 libs.versions.toml + Compose BOM）、资源/Manifest/R 桩自检、
+依赖下载、kotlinc 调用、内容哈希缓存、NDJSON 输出，以及 entry/data 离线驱动源码（运行时写到
+$CACHE/gen/）。R.kt 是给 kotlinc 的资源 id 桩，必须留在仓库里。
 
 阶段：deps → res → core → app → tests → entry → data
   deps   解析版本并确保编译器/依赖 jar 在缓存里
@@ -37,10 +41,12 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
 SELF = os.path.abspath(__file__)
 CACHE = os.path.abspath(os.environ.get("CACHE") or os.path.expanduser("~/.cache/gaokao-typecheck"))
@@ -142,7 +148,7 @@ def fetch(dest, rel, bases):
             last = "%s: %s" % (url, e)
     raise EnvFailure(
         "deps", "download_failed", "下载失败：%s（%s）" % (rel, last),
-        next_step="检查网络后重跑 tools/typecheck/run.sh --only deps",
+        next_step="检查网络后重跑 tools/check.py --only deps",
     )
 
 
@@ -309,7 +315,7 @@ def compile_or_fail(stage, args, log_path):
         raise CheckFailure(
             stage, "compile_error", "kotlinc 编译失败（%d 条 error）" % len(errors),
             errors=errors, log=log_path,
-            next_step="修复上述错误后重跑 tools/typecheck/run.sh --only %s" % stage,
+            next_step="修复上述错误后重跑 tools/check.py --only %s" % stage,
         )
     return out
 
@@ -318,24 +324,410 @@ def count_classes(out):
     return sum(1 for _, _, fn in os.walk(out) for f in fn if f.endswith(".class"))
 
 
+# ---------------------------------------------------------------- 版本解析（原 resolve_versions.py）
+
+def parse_toml(path):
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def fetch_url(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "gaokao-check"})
+    with urllib.request.urlopen(req, timeout=45) as r:
+        return r.read()
+
+
+def fetch_bom(bom_version, cache_dir):
+    os.makedirs(cache_dir, exist_ok=True)
+    dest = os.path.join(cache_dir, "compose-bom-%s.pom" % bom_version)
+    if not os.path.isfile(dest) or os.path.getsize(dest) == 0:
+        urls = [
+            "https://dl.google.com/dl/android/maven2/androidx/compose/compose-bom/%s/compose-bom-%s.pom" % (bom_version, bom_version),
+            "https://maven.aliyun.com/repository/google/androidx/compose/compose-bom/%s/compose-bom-%s.pom" % (bom_version, bom_version),
+        ]
+        last = None
+        for u in urls:
+            try:
+                data = fetch_url(u)
+                with open(dest + ".part", "wb") as f:
+                    f.write(data)
+                os.replace(dest + ".part", dest)
+                break
+            except Exception as e:  # noqa: BLE001
+                last = e
+        else:
+            raise RuntimeError("无法下载 Compose BOM POM：%s" % last)
+    root = ET.parse(dest).getroot()
+    ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+    mapping = {}
+    for d in root.findall(".//m:dependencyManagement/m:dependencies/m:dependency", ns):
+        g = d.find("m:groupId", ns).text
+        a = d.find("m:artifactId", ns).text
+        v = d.find("m:version", ns).text
+        mapping[(g, a)] = v
+    return mapping
+
+
+def resolve_versions(repo_root, cache_dir):
+    """解析 libs.versions.toml + Compose BOM POM，返回本地检查所需的依赖清单。"""
+    toml = parse_toml(os.path.join(repo_root, "gradle", "libs.versions.toml"))
+    versions = toml.get("versions", {})
+    kotlin = versions["kotlin"]
+    coroutines = versions["coroutines"]
+    serialization = versions["serialization"]
+    bom_version = versions["composeBom"]
+    bom = fetch_bom(bom_version, os.path.join(cache_dir, "poms"))
+
+    def resolve_ver(g, a, v):
+        if v:
+            return v
+        if (g, a) in bom:
+            return bom[(g, a)]
+        if (g, a + "-android") in bom:
+            return bom[(g, a + "-android")]
+        raise RuntimeError("无法在 BOM 或 catalog 中确定版本：%s:%s" % (g, a))
+
+    # Compose / material3 / icons（KMP 工程用 -android 变体；非 KMP 老件用原坐标）
+    compose_specs = [
+        ("ui", "androidx.compose.ui"),
+        ("ui-graphics", "androidx.compose.ui"),
+        ("ui-text", "androidx.compose.ui"),
+        ("ui-unit", "androidx.compose.ui"),
+        ("ui-geometry", "androidx.compose.ui"),
+        ("ui-util", "androidx.compose.ui"),
+        ("ui-tooling-preview", "androidx.compose.ui"),
+        ("foundation", "androidx.compose.foundation"),
+        ("foundation-layout", "androidx.compose.foundation"),
+        ("animation", "androidx.compose.animation"),
+        ("animation-core", "androidx.compose.animation"),
+        ("runtime", "androidx.compose.runtime"),
+        ("runtime-saveable", "androidx.compose.runtime"),
+        ("material3", "androidx.compose.material3"),
+        ("material-icons-core", "androidx.compose.material"),
+        ("material-icons-extended", "androidx.compose.material"),
+    ]
+    aars = [
+        "androidx/core/core-ktx/{0}/core-ktx-{0}.aar".format(versions["coreKtx"]),
+        "androidx/core/core/{0}/core-{0}.aar".format(versions["coreKtx"]),
+        "androidx/activity/activity-compose/{0}/activity-compose-{0}.aar".format(versions["activityCompose"]),
+        "androidx/activity/activity/{0}/activity-{0}.aar".format(versions["activityCompose"]),
+        "androidx/lifecycle/lifecycle-runtime-ktx-android/{0}/lifecycle-runtime-ktx-android-{0}.aar".format(versions["lifecycle"]),
+        "androidx/lifecycle/lifecycle-runtime-android/{0}/lifecycle-runtime-android-{0}.aar".format(versions["lifecycle"]),
+        "androidx/lifecycle/lifecycle-runtime-compose-android/{0}/lifecycle-runtime-compose-android-{0}.aar".format(versions["lifecycle"]),
+        "androidx/lifecycle/lifecycle-viewmodel-compose-android/{0}/lifecycle-viewmodel-compose-android-{0}.aar".format(versions["lifecycle"]),
+        "androidx/lifecycle/lifecycle-viewmodel-android/{0}/lifecycle-viewmodel-android-{0}.aar".format(versions["lifecycle"]),
+        "androidx/datastore/datastore-preferences-android/{0}/datastore-preferences-android-{0}.aar".format(versions["datastore"]),
+        "androidx/datastore/datastore-android/{0}/datastore-android-{0}.aar".format(versions["datastore"]),
+        "androidx/datastore/datastore-core-android/{0}/datastore-core-android-{0}.aar".format(versions["datastore"]),
+        "androidx/savedstate/savedstate-android/1.5.0/savedstate-android-1.5.0.aar",
+        "androidx/navigationevent/navigationevent-android/1.2.0/navigationevent-android-1.2.0.aar",
+        "androidx/core/core-viewtree/1.0.0/core-viewtree-1.0.0.aar",
+        "androidx/tracing/tracing/1.0.0/tracing-1.0.0.aar",
+    ]
+    for artifact, group in compose_specs:
+        v = resolve_ver(group, artifact, None)
+        aar_art = artifact + "-android"
+        # 若 BOM 里直接存在 -android 条目或 group 属于 KMP 库，优先 -android
+        if (group, aar_art) in bom or artifact in ("material3", "ui", "foundation", "animation", "runtime"):
+            rel = "%s/%s/%s/%s-%s.aar" % (group.replace(".", "/"), aar_art, v, aar_art, v)
+        else:
+            rel = "%s/%s/%s/%s-%s.aar" % (group.replace(".", "/"), artifact, v, artifact, v)
+        aars.append(rel)
+
+    jars = [
+        "androidx/annotation/annotation-jvm/1.11.0/annotation-jvm-1.11.0.jar",
+        "androidx/collection/collection-jvm/1.7.0/collection-jvm-1.7.0.jar",
+        "androidx/lifecycle/lifecycle-common-jvm/{0}/lifecycle-common-jvm-{0}.jar".format(versions["lifecycle"]),
+        "androidx/datastore/datastore-preferences-core-jvm/{0}/datastore-preferences-core-jvm-{0}.jar".format(versions["datastore"]),
+        "org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/{0}/kotlinx-serialization-json-jvm-{0}.jar".format(serialization),
+        "org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/{0}/kotlinx-serialization-core-jvm-{0}.jar".format(serialization),
+        "org/jetbrains/kotlinx/kotlinx-coroutines-android/{0}/kotlinx-coroutines-android-{0}.jar".format(coroutines),
+    ]
+
+    # compileSdkMinor 从 app/build.gradle.kts 解析，对应 platforms;android-<major>.<minor>
+    build_kts = open(os.path.join(repo_root, "app", "build.gradle.kts"), encoding="utf-8").read()
+    m_sdk = re.search(r"compileSdk\s*=\s*(\d+)", build_kts)
+    m_minor = re.search(r"compileSdkMinor\s*=\s*(\d+)", build_kts)
+    major = m_sdk.group(1) if m_sdk else "37"
+    android_platform = major + ("." + m_minor.group(1) if m_minor else "")
+
+    return {
+        "kotlin": kotlin,
+        "coroutines": coroutines,
+        "serialization": serialization,
+        "android_platform": android_platform,
+        "aar": sorted(set(aars)),
+        "jar": sorted(set(jars)),
+    }
+
+
+# ---------------------------------------------------------------- 资源自检（原 rescheck.py）
+
+VALUE_TAGS = {
+    "color", "string", "dimen", "style", "integer", "bool", "fraction",
+    "array", "string-array", "integer-array", "plurals", "attr", "id",
+}
+FILE_TYPES = {
+    "drawable": "drawable", "mipmap": "mipmap", "layout": "layout",
+    "xml": "xml", "anim": "anim", "animator": "animator", "raw": "raw",
+    "color": "color", "menu": "menu", "font": "font",
+    "transition": "transition", "navigation": "navigation",
+}
+# @style/Theme.GaokaoScore、@android:color/transparent、@null、@+id/x、?attr/...
+REF_RE = re.compile(r"@(\+?)(?!android:|null)([a-zA-Z]+)/([A-Za-z0-9_.]+)")
+ITEM_TYPE_RE = re.compile(r'<item\b[^>]*\btype="([a-zA-Z-]+)"[^>]*\bname="([^"]+)"', re.S)
+ITEM_NAME_FIRST_RE = re.compile(r'<item\b[^>]*\bname="([^"]+)"[^>]*\btype="([a-zA-Z-]+)"', re.S)
+NAME_RE = re.compile(r'<([a-zA-Z-]+)\b[^>]*\bname="([^"]+)"', re.S)
+COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+
+
+def res_section(dirname):
+    parts = dirname.split("-", 1)
+    kind = parts[0]
+    qualifier = parts[1] if len(parts) > 1 else ""
+    return FILE_TYPES.get(kind), qualifier
+
+
+def strip_comments(text):
+    return COMMENT_RE.sub("", text)
+
+
+def res_scan(res_root):
+    decls = {}   # (type, qualifier, name) -> rel
+    dups = []
+    for dirpath, dirnames, filenames in os.walk(res_root):
+        dirnames.sort()
+        dirname = os.path.basename(dirpath)
+        kind, qualifier = res_section(dirname)
+        is_values = dirname == "values" or dirname.startswith("values-")
+        if kind is None and not is_values:
+            continue
+        for filename in sorted(filenames):
+            path = os.path.join(dirpath, filename)
+            rel = os.path.relpath(path, res_root)
+            if is_values:
+                if not filename.endswith(".xml"):
+                    continue
+                text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+                entries = [(t, n) for (t, n) in NAME_RE.findall(text) if t in VALUE_TAGS]
+                for t, n in ITEM_TYPE_RE.findall(text):
+                    entries.append((t, n))
+                for n, t in ITEM_NAME_FIRST_RE.findall(text):
+                    entries.append((t, n))
+                for tag, name in entries:
+                    key = (tag, qualifier, name)
+                    if key in decls:
+                        dups.append((key, decls[key], rel))
+                    else:
+                        decls[key] = rel
+            else:
+                stem = os.path.splitext(filename)[0]
+                key = (kind, qualifier, stem)
+                if key in decls:
+                    dups.append((key, decls[key], rel))
+                else:
+                    decls[key] = rel
+            if not is_values and filename.endswith(".xml"):
+                # 非 values XML 里的 @+id/foo 也算声明了 id/foo
+                text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+                for plus, rtype, rname in REF_RE.findall(text):
+                    if plus == "+" or rtype == "id":
+                        key = ("id", "", rname)
+                        decls.setdefault(key, rel)
+    return decls, dups
+
+
+def style_exists(name, known_styles):
+    if name in known_styles:
+        return True
+    # Android 样式继承写法：Theme.Foo 未显式声明但声明了 Theme.Foo.Bar 时，aapt 允许 @style/Theme.Foo
+    # 仅当确实存在该前缀开头的其它声明时才容忍（不能凭单个 "Theme" 放过 "Theme.GaokaoScore" 拼错）
+    prefix = name + "."
+    return any(s.startswith(prefix) and s != name for s in known_styles)
+
+
+def check_res_refs_in_text(text, rel, decls, known, problems):
+    for plus, kind, name in REF_RE.findall(text):
+        if kind == "id":
+            if name not in known.get("id", set()):
+                problems.append((rel, "@%sid/%s" % (plus, name), "未声明的 id"))
+            continue
+        if kind not in known:
+            # 本模块完全没有声明过该资源类型（如只引用了第三方库的 @style/... 或 @anim/...）。
+            # 对 layout/drawable/mipmap/xml/string/color/style：这些都是应用自身资源类型，
+            # 若模块内一种都没有却引用（如 manifest 引 @mipmap 时确有声明），报悬空。
+            if kind in ("string", "color", "mipmap", "drawable", "layout", "xml", "style", "dimen"):
+                problems.append((rel, "@%s/%s" % (kind, name), "模块内无该类型资源"))
+            continue
+        if kind == "style":
+            if not style_exists(name, known[kind]):
+                problems.append((rel, "@style/%s" % name, "style 不存在"))
+        elif name not in known[kind]:
+            problems.append((rel, "@%s/%s" % (kind, name), "资源不存在"))
+
+
+def check_manifest(res_root, decls, known, problems):
+    manifest = os.path.join(os.path.dirname(os.path.abspath(res_root)), "AndroidManifest.xml")
+    if os.path.isfile(manifest):
+        text = strip_comments(open(manifest, encoding="utf-8", errors="replace").read())
+        check_res_refs_in_text(text, "../AndroidManifest.xml", decls, known, problems)
+        # 校验 manifest 声明的 .MainActivity / .widget.* 类在源码中真实存在（防类改名后 Manifest 忘改）
+        src_root = os.path.join(os.path.dirname(os.path.abspath(res_root)), "kotlin")
+        pkg = "com.gaokao.score.app"
+        for cls in re.findall(r'android:name="(\.[A-Za-z0-9_.]+)"', text):
+            fqcn = pkg + cls
+            rel_path = os.path.join(src_root, fqcn.replace(".", "/") + ".kt")
+            if not os.path.isfile(rel_path):
+                problems.append(("AndroidManifest.xml", cls, "Manifest 引用的类源码不存在"))
+
+
+def check_r_stub_and_code(repo_root, declared_tuples):
+    problems = []
+    stub_path = os.path.join(repo_root, "tools", "R.kt")
+    if not os.path.isfile(stub_path):
+        problems.append(("R.kt", "桩文件不存在"))
+        return problems
+
+    declared = set((kind, name) for (kind, _q, name) in declared_tuples)
+
+    stub_text = strip_comments(open(stub_path, encoding="utf-8").read())
+    stub_entries = set()
+    current_type = None
+    for line in stub_text.splitlines():
+        m_obj = re.match(r"\s*public object (\w+) \{", line)
+        if m_obj:
+            current_type = m_obj.group(1)
+            continue
+        if line.strip() == "}":
+            current_type = None
+            continue
+        m_val = re.search(r"const val (\w+): Int = \d+", line)
+        if m_val and current_type:
+            stub_entries.add((current_type, m_val.group(1)))
+
+    # 1. 桩里有的，res 里必须真的有（手滑往桩里加了假资源名会漏过本地类型检查、CI 才炸）
+    for kind, name in sorted(stub_entries):
+        if (kind, name) not in declared:
+            problems.append(("tools/R.kt", "桩里的 R.%s.%s 在 res/ 中不存在" % (kind, name)))
+
+    # 2. 代码里引用的 R.xxx.yyy 必须在桩里且真实存在于 res
+    src_dir = os.path.join(repo_root, "app", "src", "main", "kotlin")
+    code_refs = set()
+    for dirpath, _d, files in os.walk(src_dir):
+        for f in files:
+            if f.endswith(".kt"):
+                txt = strip_comments(open(os.path.join(dirpath, f), encoding="utf-8").read())
+                for m in re.finditer(r"\bR\.(\w+)\.(\w+)\b", txt):
+                    code_refs.add((m.group(1), m.group(2)))
+    for kind, name in sorted(code_refs):
+        if (kind, name) not in declared:
+            problems.append(("app/src", "代码引用了 R.%s.%s，但 res/ 中不存在该资源" % (kind, name)))
+        if (kind, name) not in stub_entries:
+            problems.append(("app/src", "代码引用了 R.%s.%s，但未同步到 tools/R.kt 桩" % (kind, name)))
+    return problems
+
+
+def run_rescheck(roots):
+    """返回 (ok, lines)：行列表与原来 rescheck.py 的打印内容一致。"""
+    lines = []
+    ok = True
+    all_declared = set()
+    for res_root in roots:
+        if not os.path.isdir(res_root):
+            lines.append("资源目录不存在：%s" % res_root)
+            ok = False
+            continue
+        decls, dups = res_scan(res_root)
+        if dups:
+            ok = False
+            lines.append("== 重复资源（aapt2 会报 Duplicate resources）==")
+            for (kind, qualifier, name), first, second in dups:
+                suffix = ("-" + qualifier) if qualifier else ""
+                lines.append("  %s/%s%s：%s 与 %s" % (kind, name, suffix, first, second))
+        known = {}
+        for (kind, _qualifier, name) in decls:
+            known.setdefault(kind, set()).add(name)
+        problems = []
+        for dirpath, dirnames, filenames in os.walk(res_root):
+            dirnames.sort()
+            for filename in sorted(filenames):
+                if not filename.endswith(".xml"):
+                    continue
+                path = os.path.join(dirpath, filename)
+                rel = os.path.relpath(path, res_root)
+                text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
+                check_res_refs_in_text(text, rel, decls, known, problems)
+        check_manifest(res_root, decls, known, problems)
+        if problems:
+            ok = False
+            lines.append("== 悬空资源/清单引用 ==")
+            for rel, ref, why in problems:
+                lines.append("  %s：%s（%s）" % (rel, ref, why))
+        all_declared |= decls.keys()
+
+    stub_problems = check_r_stub_and_code(ROOT, all_declared)
+    if stub_problems:
+        ok = False
+        lines.append("== R 桩与代码引用一致性 ==")
+        for where, msg in stub_problems:
+            lines.append("  %s：%s" % (where, msg))
+
+    if ok:
+        lines.append("资源自检通过")
+    return ok, lines
+
+
+ENTRY_DRIVER = '''package com.gaokao.score.app.ui.entry
+
+/** 由 tools/check.py 运行时写到 $CACHE/gen/，不要手工维护。 */
+public object EntryCheck {
+    @JvmStatic
+    public fun main(args: Array<String>) {
+        val failures = EntryStateSpec.runAll()
+        if (failures.isEmpty()) {
+            println("ALL ENTRY CHECKS PASSED")
+        } else {
+            println("FAILED (" + failures.size + "):")
+            failures.forEach { println("  - " + it) }
+            kotlin.system.exitProcess(1)
+        }
+    }
+}
+'''
+
+DATA_DRIVER = '''package com.gaokao.score.app.data
+
+/** 由 tools/check.py 运行时写到 $CACHE/gen/，不要手工维护。 */
+public object DataCheck {
+    @JvmStatic
+    public fun main(args: Array<String>) {
+        val failures = DataSpec.runAll()
+        if (failures.isEmpty()) {
+            println("ALL DATA CHECKS PASSED")
+        } else {
+            println("FAILED (" + failures.size + "):")
+            failures.forEach { println("  - " + it) }
+            kotlin.system.exitProcess(1)
+        }
+    }
+}
+'''
+
+
 # ---------------------------------------------------------------- 阶段实现
 
 def stage_deps():
     for d in ("aar", "libs", "poms"):
         os.makedirs(os.path.join(CACHE, d), exist_ok=True)
-    r = subprocess.run(
-        [sys.executable, os.path.join(TOOLS, "typecheck", "resolve_versions.py"), ROOT, CACHE],
-        capture_output=True, text=True,
-    )
-    if r.returncode != 0:
-        tail = (r.stderr or r.stdout or "?").strip().splitlines()[-1:]
+    try:
+        data = resolve_versions(ROOT, CACHE)
+    except Exception as e:  # noqa: BLE001
         raise EnvFailure(
-            "deps", "resolve_failed", "解析依赖版本失败：%s" % (tail[0] if tail else "?"),
-            next_step="检查网络或 gradle/libs.versions.toml 后重跑 tools/typecheck/run.sh --only deps",
+            "deps", "resolve_failed", "解析依赖版本失败：%s" % e,
+            next_step="检查网络或 gradle/libs.versions.toml 后重跑 tools/check.py --only deps",
         )
-    data = json.loads(r.stdout)
     with open(os.path.join(CACHE, "resolved-versions.json"), "w", encoding="utf-8") as f:
-        f.write(r.stdout)
+        json.dump(data, f, ensure_ascii=False, indent=2)
     kv, cv, ap = data["kotlin"], data["coroutines"], data["android_platform"]
     with open(os.path.join(CACHE, "kotlin-compiler-version.txt"), "w", encoding="utf-8") as f:
         f.write(kv)
@@ -414,21 +806,16 @@ def stage_deps():
 
 
 def stage_res():
-    r = subprocess.run(
-        [sys.executable, os.path.join(TOOLS, "typecheck", "rescheck.py"), os.path.join(ROOT, "app/src/main/res")],
-        capture_output=True, text=True,
-    )
-    out = (r.stdout or "") + (r.stderr or "")
+    ok, lines = run_rescheck([os.path.join(ROOT, "app/src/main/res")])
     log = os.path.join(CACHE, "rescheck.log")
     with open(log, "w", encoding="utf-8") as f:
-        f.write(out)
-    if r.returncode != 0:
-        lines = [l.rstrip() for l in out.splitlines() if l.strip()]
+        f.write("\n".join(lines) + "\n")
+    if not ok:
         raise CheckFailure(
             "res", "res_invalid",
             lines[-1] if lines else "资源自检失败",
             errors=[{"message": l} for l in lines[:30]], log=log,
-            next_step="修复资源/清单/R 桩问题后重跑 tools/typecheck/run.sh --only res",
+            next_step="修复资源/清单/R 桩问题后重跑 tools/check.py --only res",
         )
     return {"detail": "资源与清单自检通过"}
 
@@ -461,7 +848,7 @@ def stage_core():
         raise CheckFailure(
             "core", "assert_failed", "core 规则断言失败",
             errors=[{"message": l} for l in lines[-20:]], log=run_log,
-            next_step="修复断言后重跑 tools/typecheck/run.sh --only core",
+            next_step="修复断言后重跑 tools/check.py --only core",
         )
     last = (run_out.strip().splitlines() or [""])[-1]
     return {"detail": ("编译缓存命中；" if cached else "") + "断言通过（%s）" % last, "cached": cached}
@@ -477,7 +864,7 @@ def app_plugin_args():
 
 
 def stage_app():
-    h = content_hash([APP_MAIN, os.path.join(TOOLS, "typecheck", "R.kt"), SELF], deps_sig() + stamp_hash("core"))
+    h = content_hash([APP_MAIN, os.path.join(TOOLS, "R.kt"), SELF], deps_sig() + stamp_hash("core"))
     out = os.path.join(CACHE, "out-app")
     log = os.path.join(CACHE, "app-compile.log")
     cached = fresh("app", h, out)
@@ -485,7 +872,7 @@ def stage_app():
     if not cached:
         tmp = fresh_build_dir(out)
         out_txt = compile_or_fail("app", [
-            "-d", tmp, APP_MAIN, os.path.join(TOOLS, "typecheck", "R.kt"),
+            "-d", tmp, APP_MAIN, os.path.join(TOOLS, "R.kt"),
             "-classpath", libs_cp() + ":" + os.path.join(CACHE, "out-core"),
         ] + app_plugin_args() + ["-no-stdlib", "-no-reflect", "-jvm-target", "17"], log)
         warns = parse_diags(out_txt, "w")
@@ -496,7 +883,7 @@ def stage_app():
             raise CheckFailure(
                 "app", "warning", "发现 %d 条 Kotlin 编译警告（要求 0 warning）" % len(warns),
                 errors=warns[:30], log=log,
-                next_step="清理警告后重跑 tools/typecheck/run.sh --only app",
+                next_step="清理警告后重跑 tools/check.py --only app",
             )
         swap_out(tmp, out)
         save_stamp("app", h, int((time.time() - t0) * 1000))
@@ -537,7 +924,7 @@ ENTRY_SOURCES = [
     os.path.join(DATA, "BackupCodec.kt"), os.path.join(DATA, "DataState.kt"),
     os.path.join(ENTRY, "EntryDraftState.kt"), os.path.join(ENTRY, "DraftCoordinator.kt"),
     os.path.join(ENTRY, "WheelSlots.kt"),
-    os.path.join(TEST_ENTRY, "EntryStateSpec.kt"), os.path.join(TOOLS, "entrycheck", "EntryCheck.kt"),
+    os.path.join(TEST_ENTRY, "EntryStateSpec.kt"),
 ]
 
 DATA_SOURCES = [
@@ -545,11 +932,17 @@ DATA_SOURCES = [
     os.path.join(DATA, "DataMigrations.kt"), os.path.join(DATA, "AppDataValidator.kt"),
     os.path.join(DATA, "BackupCodec.kt"), os.path.join(DATA, "DataState.kt"),
     os.path.join(DATA, "ScoreService.kt"),
-    os.path.join(TEST_DATA, "DataSpec.kt"), os.path.join(TOOLS, "datacheck", "DataCheck.kt"),
+    os.path.join(TEST_DATA, "DataSpec.kt"),
 ]
 
 
-def run_subset(stage, sources, out_name, main_class, all_passed_marker, label):
+def run_subset(stage, sources, driver_name, driver_source, out_name, main_class, all_passed_marker, label):
+    gen_dir = os.path.join(CACHE, "gen")
+    os.makedirs(gen_dir, exist_ok=True)
+    driver = os.path.join(gen_dir, driver_name)
+    with open(driver, "w", encoding="utf-8") as f:
+        f.write(driver_source)
+    sources = list(sources) + [driver]
     h = content_hash([SELF] + sources, deps_sig() + stamp_hash("core"))
     out = os.path.join(CACHE, out_name)
     log = os.path.join(CACHE, "%s-compile.log" % stage)
@@ -577,21 +970,21 @@ def run_subset(stage, sources, out_name, main_class, all_passed_marker, label):
         raise CheckFailure(
             stage, "assert_failed", "%s失败" % label,
             errors=[{"message": l} for l in lines[-25:]], log=run_log,
-            next_step="修复后重跑 tools/typecheck/run.sh --only %s" % stage,
+            next_step="修复后重跑 tools/check.py --only %s" % stage,
         )
     return {"detail": ("编译缓存命中；" if cached else "") + "%s通过" % label, "cached": cached}
 
 
 def stage_entry():
     return run_subset(
-        "entry", ENTRY_SOURCES, "out-entrycheck",
+        "entry", ENTRY_SOURCES, "EntryCheck.kt", ENTRY_DRIVER, "out-entrycheck",
         "com.gaokao.score.app.ui.entry.EntryCheck", "ALL ENTRY CHECKS PASSED", "录入状态机断言",
     )
 
 
 def stage_data():
     return run_subset(
-        "data", DATA_SOURCES, "out-datacheck",
+        "data", DATA_SOURCES, "DataCheck.kt", DATA_DRIVER, "out-datacheck",
         "com.gaokao.score.app.data.DataCheck", "ALL DATA CHECKS PASSED", "数据层断言",
     )
 
@@ -629,7 +1022,7 @@ def resolve_plan(requested):
 def main(argv=None):
     global FORCE
     p = Parser(
-        prog="tools/typecheck/run.sh",
+        prog="tools/check.py",
         description="本机检查编排器（AI 优先：分阶段、NDJSON、退出码 0/1/2/3）",
     )
     p.add_argument("--only", help="只跑这些阶段（逗号分隔）：" + ",".join(ORDER) + "；自动补齐依赖阶段")

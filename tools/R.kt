@@ -5,7 +5,7 @@ package com.gaokao.score.app
  *
  * 真机上 R 由 aapt2 从 res/ 生成；本机没有 aapt2 的 aarch64 版本，
  * 所以这里手工列出代码里引用到的资源 id，让 kotlinc 能过类型检查。
- * **新增 R.xxx 引用时记得同步这里**，否则 typecheck.sh 会报 unresolved reference。
+ * **新增 R.xxx 引用时记得同步这里**，否则 tools/check.py 会报 unresolved reference。
  */
 public object R {
     public object id {

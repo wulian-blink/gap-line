@@ -5,7 +5,7 @@ import com.gaokao.score.core.AssignScore
 /**
  * 滚轮的一个档位。value 为 null 表示"未填"，固定排在第一位（最上方）。
  *
- * 本文件刻意不带任何 Compose 依赖：档位表是纯数据，tools/entrycheck 直接跑它。
+ * 本文件刻意不带任何 Compose 依赖：档位表是纯数据，tools/check.py --only entry 直接跑它。
  */
 internal data class WheelSlot(val value: Int?, val label: String)
 
