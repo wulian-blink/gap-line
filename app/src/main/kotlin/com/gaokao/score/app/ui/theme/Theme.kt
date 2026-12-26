@@ -106,4 +106,4 @@ private fun ColorScheme.toPureBlack(): ColorScheme = copy(
     tertiary = lerp(tertiary, Color.Black, 0.06f),
     onSurface = lerp(onSurface, Color.Black, 0.12f),
     onBackground = lerp(onBackground, Color.Black, 0.12f),
-);
+)

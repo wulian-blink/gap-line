@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,8 +30,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,50 +43,59 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.AppData
-import com.gaokao.score.app.data.AppRepository
 import com.gaokao.score.app.data.BackupManager
+import com.gaokao.score.app.data.LineDto
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.data.SettingsDto
 import com.gaokao.score.app.data.toKey
-import com.gaokao.score.app.ui.runCatchingCancellable
+import com.gaokao.score.app.ui.theme.Spacing
 import com.gaokao.score.core.ScoreBasis
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.launch
 
-/** 一天的毫秒数：DatePicker 用"UTC 零点的毫秒"表示某一天。 */
+/** 一天的毫秒数：DatePicker 用“UTC 零点的毫秒”表示某一天。 */
 private const val MillisPerDay = 86_400_000L
 
-/** 设置页：展示口径、外观、高考日期、分数线管理、数据导入导出。 */
-// M3 的 DatePicker 到 material3 1.5 仍是实验 API；系统那套不跟主题色，所以选它。
+/**
+ * 设置页：展示口径、外观、高考日期、分数线管理、数据导入导出。
+ *
+ * 所有持久化改动都通过 `DraftCoordinator` 的回调统一走仓库写锁，不再绕过锁直调 `repository.update`。
+ * 导出前通过 [onLoadLatestForExport] 先挂起落库未保存的录入草稿，保证导出的 zip 包含刚输入还没防抖完的分。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 public fun SettingsScreen(
     snapshot: ScoreService.Snapshot,
-    onDataChanged: () -> Unit,
+    onUpdateSettings: suspend ((SettingsDto) -> SettingsDto) -> Unit,
+    onUpdateLines: suspend ((List<LineDto>) -> List<LineDto>) -> Boolean,
+    onLoadLatestForExport: suspend () -> AppData?,
     onImport: suspend (AppData) -> Result<Unit>,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val repository = remember { AppRepository.get(context) }
     val scope = rememberCoroutineScope()
 
     var showLines by remember { mutableStateOf(false) }
     var showExamDatePicker by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var isErrorMessage by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
+    var busy by remember { mutableStateOf(false) }
 
     fun updateSettings(transform: (SettingsDto) -> SettingsDto) {
+        if (busy) return
         scope.launch {
-            val result = runCatchingCancellable {
-                repository.update { data ->
-                    data.copy(settings = transform(data.settings))
-                }
-            }
-            if (result.isSuccess) {
-                onDataChanged()
-            } else {
-                message = "保存设置失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
+            busy = true
+            try {
+                onUpdateSettings(transform)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                isErrorMessage = true
+                message = "保存设置失败：${e.message ?: "未知错误"}"
+            } finally {
+                busy = false
             }
         }
     }
@@ -97,16 +105,22 @@ public fun SettingsScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val current = runCatchingCancellable { repository.current() }.getOrElse { error ->
-                message = "导出失败：${error.message ?: "无法读取当前数据"}"
+            busy = true
+            val current = onLoadLatestForExport()
+            if (current == null) {
+                isErrorMessage = true
+                message = "导出失败：无法读取最新数据"
+                busy = false
                 return@launch
             }
             val result = BackupManager.export(context, current, uri)
+            isErrorMessage = result.isFailure
             message = if (result.isSuccess) {
                 "已导出：成绩 ${current.sheets.size} 条，分数线 ${current.lines.size} 条"
             } else {
                 "导出失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
             }
+            busy = false
         }
     }
 
@@ -116,20 +130,25 @@ public fun SettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             when (val result = BackupManager.import(context, uri)) {
-                is BackupManager.ImportResult.Success -> pendingImport = result.data
-                is BackupManager.ImportResult.Failure -> message = result.reason
+                is com.gaokao.score.app.data.BackupCodec.ImportResult.Success -> {
+                    isErrorMessage = false
+                    pendingImport = result.data
+                }
+                is com.gaokao.score.app.data.BackupCodec.ImportResult.Failure -> {
+                    isErrorMessage = true
+                    message = result.reason
+                }
             }
         }
     }
 
-    // 分数线管理是子页：系统返回键先回到设置页，而不是直接退出 App。
     BackHandler(enabled = showLines) { showLines = false }
 
     if (showLines) {
         LinesScreen(
             snapshot = snapshot,
             modifier = modifier,
-            onLinesChanged = onDataChanged,
+            onUpdateLines = onUpdateLines,
             onBack = { showLines = false },
         )
         return
@@ -138,18 +157,17 @@ public fun SettingsScreen(
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(Spacing.Page),
+        verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
     ) {
         Text("设置", style = MaterialTheme.typography.titleLarge)
 
-        // 展示口径
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(Spacing.CardInner)) {
                 Text("展示口径", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ScoreBasis.values().forEach { basis ->
+                    ScoreBasis.entries.forEach { basis ->
                         FilterChip(
                             selected = snapshot.basis == basis,
                             onClick = { updateSettings { it.copy(basis = basis.toKey()) } },
@@ -159,16 +177,15 @@ public fun SettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "默认按赋分展示；切到原始分看的是卷面真实水平，化/地没有原始分目标，只显示分数。",
+                    "默认按赋分展示。切到原始分后：总分目标按各档原始分目标之和比对；化/地原始分目标默认由赋分按估算反推（可在分数线管理里单独修改）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        // 外观
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(Spacing.CardInner)) {
                 Text("外观", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 val settings = snapshot.data.settings
@@ -193,67 +210,72 @@ public fun SettingsScreen(
             }
         }
 
-        // 高考日期
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(Spacing.CardInner)) {
                 Text("高考日期", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = { showExamDatePicker = true }) {
                     Text("${snapshot.examDate}（点击修改）")
                 }
-                if (snapshot.data.settings.examDate != null) {
-                    TextButton(onClick = { updateSettings { it.copy(examDate = null) } }) {
+                val isAuto = snapshot.data.settings.examDateAuto ?: (snapshot.data.settings.examDate == null)
+                if (!isAuto) {
+                    TextButton(onClick = { updateSettings { it.copy(examDate = null, examDateAuto = true) } }) {
                         Text("恢复自动（下一个 6 月 7 日）")
                     }
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    Text("当前：自动跟随下一个 6 月 7 日", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (snapshot.daysLeft >= 0) {
-                        "距离高考还有 ${snapshot.daysLeft} 天"
-                    } else {
-                        "高考已过 ${-snapshot.daysLeft} 天"
-                    },
+                    if (snapshot.daysLeft >= 0) "距离高考还有 ${snapshot.daysLeft} 天" else "高考已过 ${-snapshot.daysLeft} 天",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        // 分数线管理入口
         Card(
+            onClick = { showLines = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                    .padding(Spacing.CardInner),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("分数线管理", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "共 ${snapshot.lines.size} 档，可修改、新建、删除",
+                        "共 ${snapshot.lines.size} 档，可逐科修改、新建、删除",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton2(onClick = { showLines = true })
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
-        // 数据
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(Spacing.CardInner)) {
                 Text("数据备份", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
+                        enabled = !busy,
                         onClick = { exportLauncher.launch(BackupManager.suggestedFileName()) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("导出 zip")
                     }
                     OutlinedButton(
+                        enabled = !busy,
                         onClick = { importLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -262,8 +284,8 @@ public fun SettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "导出会把成绩、自定义分数线、设置打包成一个 zip；导入会覆盖当前数据，操作前会再确认一次。" +
-                        "部分文件管理器会把 zip 识别成其他类型，所以这里不限制文件类型。",
+                    "导出会先把未落库的录入草稿存好，再把成绩、分数线、设置打包成一个 zip；导入会覆盖当前数据，操作前会再确认一次。" +
+                        "部分文件管理器把 zip 识别成其他类型，所以不限制文件类型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -274,29 +296,22 @@ public fun SettingsScreen(
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
 
-        Text(
-            "关于",
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        // 版本号从 PackageManager 读，不写死：写死的那个永远比 gradle 里的 versionName 落后。
+        Text("关于", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
         val version = remember(context) { versionName(context) }
         Text(
-            "高考记分 " + version + " · 广东 3+1+2 物理类 · 总分 750\n数据仅保存在本机，不联网、不上传。",
+            "高考记分 $version · 广东 3+1+2 物理类 · 总分 750\n数据保存在本机应用内，不联网上传；跨设备迁移请用「导出 zip」。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 
-    // 高考日期选择：M3 的 DatePickerDialog（系统那套不跟主题色）。
     if (showExamDatePicker) {
         val examDate = snapshot.examDate
         val pickerState = rememberDatePickerState(
-            // DatePicker 内部用 UTC 零点毫秒表示"哪一天"，这里也必须按 UTC 换算，否则差一天。
             initialSelectedDateMillis = examDate.toEpochDay() * MillisPerDay,
         )
         DatePickerDialog(
@@ -305,10 +320,8 @@ public fun SettingsScreen(
                 TextButton(
                     onClick = {
                         pickerState.selectedDateMillis?.let { millis ->
-                            val picked = Instant.ofEpochMilli(millis)
-                                .atZone(ZoneOffset.UTC)
-                                .toLocalDate()
-                            updateSettings { it.copy(examDate = picked.toString()) }
+                            val picked = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            updateSettings { it.copy(examDate = picked.toString(), examDateAuto = false) }
                         }
                         showExamDatePicker = false
                     },
@@ -322,7 +335,6 @@ public fun SettingsScreen(
         }
     }
 
-    // 导入确认
     val pending = pendingImport
     if (pending != null) {
         AlertDialog(
@@ -336,15 +348,19 @@ public fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !busy,
                     onClick = {
                         scope.launch {
+                            busy = true
                             val result = onImport(pending)
+                            isErrorMessage = result.isFailure
                             message = if (result.isSuccess) {
                                 "已导入：成绩 ${pending.sheets.size} 条"
                             } else {
                                 "导入失败：${result.exceptionOrNull()?.message ?: "未知错误"}"
                             }
                             pendingImport = null
+                            busy = false
                         }
                     },
                 ) { Text("覆盖导入") }
@@ -356,12 +372,6 @@ public fun SettingsScreen(
     }
 }
 
-/**
- * 一行开关。
- *
- * 勾选状态在滑块里画一个 ✓（M3 的 thumbContent）：这是 PiliPlus 的做法，
- * 好处是"开/关"不只能靠颜色区分，色弱用户也看得出来。
- */
 @Composable
 private fun SettingSwitchRow(
     title: String,
@@ -380,17 +390,9 @@ private fun SettingSwitchRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(
             checked = checked,
@@ -411,20 +413,8 @@ private fun SettingSwitchRow(
     }
 }
 
-/** 读 App 自己的版本名（getPackageInfo 的 Int 重载在 API 33 起废弃，这里按需降级）。 */
 @Suppress("DEPRECATION")
 private fun versionName(context: Context): String =
     runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     }.getOrNull() ?: "—"
-
-/** 可点击的"进入"箭头（避免引入额外的图标按钮语义）。 */
-@Composable
-private fun IconButton2(onClick: () -> Unit) {
-    androidx.compose.material3.IconButton(onClick = onClick) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = "进入分数线管理",
-        )
-    }
-}

@@ -32,7 +32,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -60,7 +59,6 @@ import com.gaokao.score.core.Level
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.Subject
-import kotlinx.coroutines.launch
 
 /** 卡片内部的层间距。 */
 private val InnerGap = 8.dp
@@ -93,20 +91,21 @@ public fun HomeScreen(
         onScopeChange = onScopeChange,
         onPageLeft = { index -> scrollStates[index].scrollTo(0) },
     )
-    val coroutine = rememberCoroutineScope()
 
-    // 当前页纵向滚动超过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
+    // 按“用户当前正在看的页”判断收起：用 currentPage 而不是 settledPage（否则滑到新页后顶栏延迟弹出/跳动），
+    // 横向滑动中仍冻结状态避免抖动；同时把当前页 index 传给 Scaffold 便于圆点即时高亮。
     val topBarCollapsed = rememberTopBarCollapsed {
         if (pagerState.isScrollInProgress) {
             null
         } else {
-            scrollStates[pagerState.settledPage.coerceIn(0, scrollStates.lastIndex)].value
+            scrollStates[pagerState.currentPage.coerceIn(0, scrollStates.lastIndex)].value
         }
     }
 
     ScopePagerScaffold(
         pagerState = pagerState,
         collapsed = topBarCollapsed,
+        onScopeChange = onScopeChange,
         modifier = modifier,
         header = {
             HomeHeader(
@@ -128,9 +127,7 @@ public fun HomeScreen(
                 onAddRecord = onAddRecord,
                 onOpenSubject = { subject ->
                     val target = Subject.ORDER.indexOf(subject) + 1
-                    if (target > 0) {
-                        coroutine.launch { pager.animateScrollToPage(target) }
-                    }
+                    if (target > 0) onScopeChange(target)
                 },
             )
         } else {
@@ -264,6 +261,13 @@ private fun HomeSubjectPage(
                             showLabel = false,
                             scalePercent = null,
                         )
+                        if (targetLine != null && targetLine.isEstimatedTarget(subject, snapshot.basis)) {
+                            Text(
+                                text = "目标分由赋分目标按估算反推；最新单科成绩来自小测时不代表完整考试水平。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     } else {
                         Text(
                             text = when {
@@ -463,7 +467,7 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
         Column(verticalArrangement = Arrangement.spacedBy(InnerGap)) {
             Text(
                 text = if (target != null) {
-                    "目标：${target.total} 分 · ${target.label}"
+                    "目标：${target.basisTotal(snapshot.basis)} 分 · ${target.label}"
                 } else {
                     "已封顶：你已跨过最高档"
                 },
@@ -495,7 +499,7 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
             }
 
             Text(
-                text = "当前总分 ${assessment.actualTotal} / 750（${snapshot.basis.label}口径）",
+                text = "当前总分 ${assessment.actualTotal} / ${Subject.TOTAL_FULL_SCORE}（${snapshot.basis.label}口径）",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -507,9 +511,10 @@ private fun TargetCard(assessment: Assessment, snapshot: ScoreService.Snapshot) 
                 )
             }
 
-            val progressTarget = remember(assessment.actualTotal, target?.total) {
-                if (target != null && target.total > 0) {
-                    (assessment.actualTotal.toFloat() / target.total.toFloat()).coerceIn(0f, 1f)
+            val targetTotal = assessment.targetTotal
+            val progressTarget = remember(assessment.actualTotal, targetTotal) {
+                if (targetTotal != null && targetTotal > 0) {
+                    (assessment.actualTotal.toFloat() / targetTotal.toFloat()).coerceIn(0f, 1f)
                 } else {
                     1f
                 }

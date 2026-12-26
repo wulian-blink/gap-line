@@ -19,6 +19,12 @@ public enum class Subject(
     /** 该科目是否支持赋分（只有再选科目有赋分）。 */
     public val hasAssigned: Boolean get() = isElective
 
+    /** 卷面原始分的合法区间。 */
+    public val rawRange: IntRange get() = 0..fullScore
+
+    /** 赋分的合法区间（广东等级赋分起点 30、满分 100）；非再选科目不可使用。 */
+    public val assignedRange: IntRange get() = AssignScore.MIN_ASSIGNED..AssignScore.MAX_ASSIGNED
+
     public companion object {
         /** 稳定的展示顺序：语数英物化地。 */
         public val ORDER: List<Subject> = listOf(CHINESE, MATH, ENGLISH, PHYSICS, CHEMISTRY, GEOGRAPHY)

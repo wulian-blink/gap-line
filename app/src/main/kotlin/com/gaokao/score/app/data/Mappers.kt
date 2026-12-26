@@ -10,17 +10,17 @@ import com.gaokao.score.core.SubjectTarget
 import java.time.LocalDate
 
 internal fun subjectOrNull(key: String): Subject? =
-    Subject.values().firstOrNull { it.name == key }
+    Subject.entries.firstOrNull { it.name == key }
 
 public fun ScoreSheet.toDto(): SheetDto = SheetDto(
     id = id,
     date = date.toString(),
-    scores = Subject.values().mapNotNull { subject ->
+    scores = Subject.ORDER.mapNotNull { subject ->
         scores[subject]?.let { s ->
             SubjectScoreDto(
-                subject = s.subject.name,
+                subject = subject.name,
                 raw = s.raw,
-                assigned = s.assigned,
+                assigned = if (subject.hasAssigned) s.assigned else null,
                 rank = s.rank,
             )
         }
@@ -30,31 +30,35 @@ public fun ScoreSheet.toDto(): SheetDto = SheetDto(
     createdAt = createdAt,
 )
 
+/**
+ * 把一条 DTO 转成域模型。前置条件：已通过 [AppDataValidator] 校验（或来自受信构造）。
+ * 与旧版不同：这里**绝不吞掉异常悄悄丢弃科目或排名**，解析不了就直接返回 null 让上层进入失败态。
+ */
 public fun SheetDto.toDomain(): ScoreSheet? {
-    val date = runCatching { LocalDate.parse(date) }.getOrNull() ?: return null
-    val map = scores.mapNotNull { dto ->
-        val subject = subjectOrNull(dto.subject) ?: return@mapNotNull null
-        // 卷面、赋分都空 = 这一科没填，不是"0 分"，不要塞进记录里
-        if (dto.raw == null && dto.assigned == null) return@mapNotNull null
-        runCatching {
+    val parsedDate = runCatching { LocalDate.parse(date) }.getOrNull() ?: return null
+    val map = LinkedHashMap<Subject, SubjectScore>()
+    for (dto in scores) {
+        val subject = subjectOrNull(dto.subject) ?: return null
+        if (dto.raw == null && dto.assigned == null) return null
+        if (map.containsKey(subject)) return null
+        val score = runCatching {
             SubjectScore(
                 subject = subject,
                 raw = dto.raw,
-                assigned = dto.assigned,
-                // 排名非法（<=0）时只丢弃排名，不丢这一科的分数。
-                rank = dto.rank?.takeIf { it >= 1 },
+                assigned = dto.assigned.takeIf { subject.hasAssigned },
+                rank = dto.rank,
             )
-        }.getOrNull()
-    }.associateBy { it.subject }
+        }.getOrNull() ?: return null
+        map[subject] = score
+    }
     return runCatching {
         ScoreSheet(
             id = id,
-            date = date,
+            date = parsedDate,
             scores = map,
             note = note,
-            // 同理：总分排名非法时只丢排名，不让整条记录解析失败。
-            totalRank = totalRank?.takeIf { it >= 1 },
-            createdAt = createdAt.coerceAtLeast(0L),
+            totalRank = totalRank,
+            createdAt = createdAt,
         )
     }.getOrNull()
 }
@@ -63,24 +67,32 @@ public fun ScoreLine.toDto(): LineDto = LineDto(
     id = id,
     label = label,
     total = total,
-    targets = targets.map { (subject, target) ->
-        TargetDto(subject = subject.name, raw = target.raw, assigned = target.assigned)
+    targets = Subject.ORDER.mapNotNull { subject ->
+        targets[subject]?.let { target ->
+            TargetDto(subject = subject.name, raw = target.raw, assigned = target.assigned)
+        }
     },
 )
 
 public fun LineDto.toDomain(): ScoreLine? {
-    if (label.isBlank()) return null
-    val targetMap = targets.mapNotNull { dto ->
-        val subject = subjectOrNull(dto.subject) ?: return@mapNotNull null
-        subject to SubjectTarget(raw = dto.raw, assigned = dto.assigned)
-    }.toMap()
-    return runCatching { ScoreLine(id = id, label = label, total = total, targets = targetMap) }
-        .getOrNull()
+    if (id.isBlank() || label.isBlank()) return null
+    val targetMap = LinkedHashMap<Subject, SubjectTarget>()
+    for (dto in targets) {
+        val subject = subjectOrNull(dto.subject) ?: return null
+        if (targetMap.containsKey(subject)) return null
+        targetMap[subject] = SubjectTarget(raw = dto.raw, assigned = dto.assigned)
+    }
+    return runCatching { ScoreLine(id = id, label = label, total = total, targets = targetMap) }.getOrNull()
 }
 
-/** 用户自定义分数线；为空时回退到内置 15 档。 */
+/**
+ * 把持久化分数线转成域模型。按总分降序（同分按 id 稳定排序，避免插入顺序改变“当前目标”判定）。
+ * 空列表只应在迁移前出现（[DataMigrations] 会把空列表展开为内置 15 档），这里仍做兜底。
+ */
 public fun List<LineDto>.toLines(): List<ScoreLine> {
-    val parsed = mapNotNull { it.toDomain() }.sortedByDescending { it.total }
+    val parsed = mapNotNull { it.toDomain() }.sortedWith(
+        compareByDescending<ScoreLine> { it.total }.thenBy { it.id },
+    )
     return if (parsed.isEmpty()) DefaultScoreLines.ALL else parsed
 }
 
@@ -93,7 +105,7 @@ public fun basisFromKey(key: String): ScoreBasis =
 public fun Map<String, Boolean>.toLinked(): Map<Subject, Boolean> =
     Subject.ORDER.associateWith { subject -> this[subject.name] ?: true }
 
-/** 反向：写回设置时把六科都写全，读的时候不用再猜缺省值。 */
+/** 写回设置时把六科都写全。 */
 public fun Map<Subject, Boolean>.toLinkedDto(): Map<String, Boolean> =
     Subject.ORDER.associateWith { subject -> this[subject] ?: true }
         .mapKeys { (subject, _) -> subject.name }
@@ -102,5 +114,5 @@ public fun defaultData(): AppData = AppData(
     schemaVersion = SCHEMA_VERSION,
     sheets = emptyList(),
     lines = DefaultScoreLines.ALL.map { it.toDto() },
-    settings = SettingsDto(),
+    settings = SettingsDto(examDateAuto = true),
 )

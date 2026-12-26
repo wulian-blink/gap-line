@@ -28,7 +28,7 @@ public class MainActivity : ComponentActivity() {
             // 所以这一份订阅放在主题外层；AppRoot 内部订阅的是同一份数据（DataStore 有缓存，
             // 不会重复读盘）。
             val repository = remember { AppRepository.get(applicationContext) }
-            val dataState by repository.state.collectAsStateWithLifecycle(initialValue = null)
+            val dataState by repository.state.collectAsStateWithLifecycle(initialValue = AppDataState.Loading)
             val settings = (dataState as? AppDataState.Ready)?.data?.settings
             GaokaoTheme(
                 dynamicColor = settings?.dynamicColor == true,

@@ -1,7 +1,6 @@
 package com.gaokao.score.app.ui.history
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.ui.Motion
 import com.gaokao.score.app.ui.components.formatSigned
-import com.gaokao.score.app.ui.motionDuration
+import com.gaokao.score.app.ui.motionTween
 import com.gaokao.score.app.ui.theme.Spacing
 import com.gaokao.score.app.ui.theme.gapColor
 import com.gaokao.score.core.Assessment
@@ -133,6 +132,7 @@ public fun TrendChartCard(
     target: Int?,
     note: String,
     modifier: Modifier = Modifier,
+    targetValues: List<Int?>? = null,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -167,6 +167,7 @@ public fun TrendChartCard(
             TrendLineChart(
                 values = values,
                 target = target,
+                targetValues = targetValues,
                 description = description,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -211,6 +212,7 @@ public fun TrendLineChart(
     target: Int?,
     description: String,
     modifier: Modifier = Modifier,
+    targetValues: List<Int?>? = null,
 ) {
     if (values.isEmpty()) return
     val lineColor = MaterialTheme.colorScheme.primary
@@ -226,7 +228,7 @@ public fun TrendLineChart(
     )
     val textMeasurer = rememberTextMeasurer()
 
-    val all = values + listOfNotNull(target)
+    val all = values + listOfNotNull(target) + (targetValues.orEmpty().filterNotNull())
     val minValue = all.min()
     val maxValue = all.max()
     val step = niceStep(minValue, maxValue)
@@ -237,8 +239,9 @@ public fun TrendLineChart(
     val tickLabels = remember(ticks, tickStyle, textMeasurer) {
         ticks.map { textMeasurer.measure(it.toString(), tickStyle) }
     }
-    val targetLabel = remember(target, tickStyle, textMeasurer) {
-        target?.let { textMeasurer.measure("目标 $it", tickStyle) }
+    val lastTarget = targetValues?.lastOrNull { it != null } ?: target
+    val targetLabel = remember(lastTarget, tickStyle, textMeasurer) {
+        lastTarget?.let { textMeasurer.measure("当前目标 $it", tickStyle) }
     }
     val valueLabels = remember(values, valueStyle, textMeasurer) {
         values.map { textMeasurer.measure(it.toString(), valueStyle) }
@@ -258,15 +261,11 @@ public fun TrendLineChart(
         (tickLabels.maxOfOrNull { it.size.width } ?: 0).toFloat() + 6.dp.toPx()
     }
 
-    val duration = motionDuration(Motion.Slow)
+    val growSpec = motionTween<Float>(Motion.Slow, easing = Motion.Decelerate)
     val grow = remember { Animatable(0f) }
-    LaunchedEffect(values, duration) {
-        if (duration <= 0) {
-            grow.snapTo(1f)
-        } else {
-            grow.snapTo(0f)
-            grow.animateTo(1f, tween(duration, easing = Motion.Decelerate))
-        }
+    LaunchedEffect(values, growSpec) {
+        grow.snapTo(0f)
+        grow.animateTo(1f, growSpec)
     }
 
     Canvas(
@@ -308,27 +307,59 @@ public fun TrendLineChart(
             )
         }
 
-        // 目标虚线。
-        target?.let { t ->
-            val y = yOf(t)
-            drawLine(
-                color = targetColor,
-                start = Offset(left, y),
-                end = Offset(right, y),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(
-                    floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                ),
-            )
-            targetLabel?.let { label ->
-                val above = y - label.size.height - 4.dp.toPx()
-                drawText(
-                    textLayoutResult = label,
-                    topLeft = Offset(
-                        x = right - label.size.width,
-                        y = if (above >= top) above else y + 4.dp.toPx(),
-                    ),
+        // 目标虚线：有逐点历史目标时画随时间推进的目标虚线折线（封顶段断开）；否则画单一参考线。
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+        if (!targetValues.isNullOrEmpty()) {
+            var seg = Path()
+            var hasOpen = false
+            values.indices.forEach { idx ->
+                val tv = targetValues.getOrNull(idx)
+                if (tv != null) {
+                    val px = xOf(idx)
+                    val py = yOf(tv)
+                    if (!hasOpen) { seg.moveTo(px, py); hasOpen = true } else seg.lineTo(px, py)
+                } else {
+                    if (hasOpen) {
+                        drawPath(seg, color = targetColor, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
+                        seg = Path()
+                        hasOpen = false
+                    }
+                }
+            }
+            if (hasOpen) {
+                drawPath(seg, color = targetColor, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
+            }
+            val lastNonNull = targetValues.lastOrNull { it != null } ?: target
+            lastNonNull?.let { t ->
+                targetLabel?.let { label ->
+                    val y = yOf(t)
+                    val above = y - label.size.height - 4.dp.toPx()
+                    drawText(
+                        textLayoutResult = label,
+                        topLeft = Offset(x = right - label.size.width, y = if (above >= top) above else y + 4.dp.toPx()),
+                    )
+                }
+            }
+        } else {
+            target?.let { t ->
+                val y = yOf(t)
+                drawLine(
+                    color = targetColor,
+                    start = Offset(left, y),
+                    end = Offset(right, y),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash,
                 )
+                targetLabel?.let { label ->
+                    val above = y - label.size.height - 4.dp.toPx()
+                    drawText(
+                        textLayoutResult = label,
+                        topLeft = Offset(
+                            x = right - label.size.width,
+                            y = if (above >= top) above else y + 4.dp.toPx(),
+                        ),
+                    )
+                }
             }
         }
 
@@ -423,7 +454,13 @@ public fun TrendLineChart(
     }
 }
 
-/** 目标差构成：按“实际 - 目标”排序的双向条，中心 0，合计等于目标差。 */
+/**
+ * 目标差构成：按“实际 − 目标”（该科对总分的贡献）排序的双向条，中心为 0 贡献。
+ *
+ * 符号口径统一：贡献 = 实际 − 目标（负 = 拉低总分 = 红，正 = 拉高总分 = 绿）。
+ * 底部展示同时换算成核心口径 `totalDelta = 目标 − 实际`（用 `formatDelta` 显示「还差 N / 超出 N / 持平」），
+ * 不再出现「合计 -20  目标差 20」这种同屏正负相反、看不懂谁是谁的数字。
+ */
 @Composable
 public fun TargetGapComposition(
     assessment: Assessment,
@@ -432,9 +469,10 @@ public fun TargetGapComposition(
 ) {
     val rows = assessment.subjects
         .filter { it.hasTarget && it.delta != null }
-        .sortedBy { -(it.delta ?: 0) }
+        .sortedByDescending { it.delta ?: 0 }
     val maxAbs = rows.maxOfOrNull { abs(it.delta ?: 0) }?.coerceAtLeast(1) ?: 1
-    val net = rows.sumOf { -(it.delta ?: 0) }
+    val netContribution = rows.sumOf { -(it.delta ?: 0) }
+    val netAsDelta = -netContribution // 与 assessment.totalDelta 同口径
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -446,13 +484,9 @@ public fun TargetGapComposition(
             modifier = Modifier.padding(Spacing.CardInner),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Text(text = "目标差构成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "目标差构成",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "负 = 拉低总分，正 = 拉高总分；基于最近一次完整考试",
+                text = "左红 = 比目标低（拉低总分），右绿 = 比目标高（拉高总分）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -466,22 +500,24 @@ public fun TargetGapComposition(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "合计",
+                        text = "合计贡献 ${formatSigned(netContribution)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(52.dp),
+                        modifier = Modifier.weight(1f),
                     )
+                    val headline = when {
+                        assessment.isCapped && assessment.totalDelta == null -> "已超最高档"
+                        netAsDelta != assessment.totalDelta && !assessment.isCapped ->
+                            formatSigned(assessment.totalDelta ?: 0).let { "总差距 $it（部分科无目标）" }
+                        netAsDelta > 0 -> "还差 $netAsDelta 分"
+                        netAsDelta < 0 -> "超出 ${-netAsDelta} 分"
+                        else -> "正好压线"
+                    }
                     Text(
-                        text = formatSigned(net),
+                        text = headline,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (net < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "目标差 ${assessment.totalDelta ?: 0}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = gapColor(assessment.totalDirection, assessment.totalLevel),
                     )
                 }
             }
@@ -495,8 +531,13 @@ private fun ContributionRow(
     maxAbs: Int,
     onClick: () -> Unit,
 ) {
-    val contribution = -(item.delta ?: 0)
-    val color = gapColor(item.direction, item.level)
+    val contribution = -(item.delta ?: 0) // 实际 − 目标：负=拉低(红)，正=拉高(绿)
+    val direction = when {
+        contribution < 0 -> com.gaokao.score.core.Direction.GAP
+        contribution > 0 -> com.gaokao.score.core.Direction.EXCEED
+        else -> com.gaokao.score.core.Direction.EVEN
+    }
+    val color = gapColor(direction, item.level)
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val centerColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     Column(
@@ -513,7 +554,7 @@ private fun ContributionRow(
                 modifier = Modifier.width(52.dp),
             )
             Text(
-                text = formatSigned(contribution),
+                text = if (contribution > 0) "+$contribution" else contribution.toString(),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = color,
@@ -528,39 +569,21 @@ private fun ContributionRow(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp),
+                .height(6.dp)
+                .semantics { contentDescription = "${item.subject.label}贡献 $contribution" },
         ) {
             val w = size.width
             val h = size.height
             val center = w / 2f
             val half = w / 2f
             val radius = CornerRadius(h / 2f, h / 2f)
-            drawRoundRect(
-                color = trackColor,
-                size = Size(w, h),
-                cornerRadius = radius,
-            )
-            drawLine(
-                color = centerColor,
-                start = Offset(center, 0f),
-                end = Offset(center, h),
-                strokeWidth = 1.dp.toPx(),
-            )
+            drawRoundRect(color = trackColor, size = Size(w, h), cornerRadius = radius)
+            drawLine(color = centerColor, start = Offset(center, 0f), end = Offset(center, h), strokeWidth = 1.dp.toPx())
             val length = half * (abs(contribution).toFloat() / maxAbs).coerceIn(0f, 1f)
             if (contribution < 0) {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(center - length, 0f),
-                    size = Size(length, h),
-                    cornerRadius = radius,
-                )
+                drawRoundRect(color = color, topLeft = Offset(center - length, 0f), size = Size(length, h), cornerRadius = radius)
             } else if (contribution > 0) {
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(center, 0f),
-                    size = Size(length, h),
-                    cornerRadius = radius,
-                )
+                drawRoundRect(color = color, topLeft = Offset(center, 0f), size = Size(length, h), cornerRadius = radius)
             }
         }
     }

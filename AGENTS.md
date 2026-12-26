@@ -7,7 +7,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 内置数据是广东物理类 750 分制 15 档（720→440 每 20 分），用户可改可增可删。
 
 ## 动手前必须知道
-1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（类型检查 + core/entry/data 断言 + 资源自检：重复声明/悬空引用，这两类只有 aapt2 才会发现）（不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败），再 push 让 GitHub Actions 编。
+1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ 单测源码类型检查 + core/entry/data 离线断言）。不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败。依赖版本统一由 `tools/typecheck/resolve_versions.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
 2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
@@ -19,6 +19,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 ## 结构
 - `:core` 纯 Kotlin 零依赖 —— 目标线进阶、色阶阈值、双口径、统计。**改规则先改这里并补断言**
 - `:app` Compose UI（目标/趋势/录入/设置）+ AppWidget（RemoteViews+Bitmap）+ DataStore
+- 录入写入唯一出口：进程级 `ui/entry/EntryRuntime.kt` 持有的 `DraftCoordinator`（`DraftCoordinator.kt`）。任何自动保存、切稿落库、删除、导入、设置/分数线写入都走 `DraftCoordinator` / `AppRepository` 的串行写锁，**不要**在页面里 `scope.launch` 直接写库或用 `collectLatest` 取消防抖任务。schema 变更改 `data/Models.kt` 的 `SCHEMA_VERSION` 并在 `DataMigrations` 写迁移、补 `DataSpec` 断言。
 - 规则断言：`core/src/test/.../CoreSpec.kt`（JUnit 壳 + 离线 VerifyMain 双入口）
 - 录入/数据断言：`app/src/test/.../EntryStateSpec.kt`、`app/src/test/.../DataSpec.kt`（离线 `tools/entrycheck`、`tools/datacheck`）
 
@@ -47,6 +48,14 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
    `ghdl -d /sdcard/Download/DSH-Go -o gaokao-score-vX.Y.Z.apk <Release 里 release.apk 的直链>`
 5. Release 正文里的"改了什么"由自动生成的提交列表 + PR 说明承担，不要在 workflow 里写死当次清单
    （下次打 tag 会原样带出去，变成过期说明）。
+
+### ⚠️ 下次做新功能发版时必须带上这批未单独发版的修复（2026-12-26 大重构）
+2026-12-26 完成了一次大型 Bug 排查与代码重构（schema 升 v4、单写入 `DraftCoordinator`、原始分口径目标线自洽、分数线逐科编辑、本地严格校验工具链等）。
+用户明确要求：**这次重构只合并到 `main`，不打 tag、不升 `versionCode`/`versionName`（保持 `0.5.4` / 14）**。
+因此 **下一次做任何新功能并准备打 tag 发版时**，务必：
+1. 先主动提醒用户一句：「本次发版将一并包含上次未单独发版的 Bug 修复与大型重构（schema v4 等），确认一起发布吗？」；
+2. `versionCode` +1、`versionName` 与 tag 对齐；
+3. 在 PR 说明 / Release 说明里点名带上这批重构修复（旧 zip 备份可无损导入升级，提醒用户备份后再覆盖安装）。
 
 ## 约定
 - 提交信息用 `feat/fix/docs/ci/build` 前缀

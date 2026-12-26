@@ -2,15 +2,13 @@ package com.gaokao.score.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -31,12 +29,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -51,40 +51,38 @@ import com.gaokao.score.app.ui.Motion
 import com.gaokao.score.app.ui.MotionTier
 import com.gaokao.score.app.ui.confirm
 import com.gaokao.score.app.ui.effects
-import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.app.ui.motionSpring
 import com.gaokao.score.app.ui.tap
 import com.gaokao.score.app.ui.tick
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/** 点与点之间的槽宽：定死的，点变大时不会把邻居挤开（挤开会让整栏抖）。 */
 private val SlotWidth = 26.dp
-
-/** 点栏高度：只留一排点；整栏都是点击/长按热区。 */
 private val BarHeight = 28.dp
-
 private const val RestShrinkDelay = 130L
 
 /**
- * 通用点状二级页切换：首页 / 趋势的 7 个 scope、录入页的科目页共用。
+ * 通用点状二级页切换。
  *
- * 三种操作，共用一个 pointerInput：
- * 1. 轻点某个点 -> 立刻跳到那一页；
- * 2. 长按这一栏 -> 整栏展开（点变大），横向滑动逐点吸附，并在点上方浮出当前页名称；
- * 3. 松手 -> 落到最终那个点，展开态延迟收缩。
- *
- * 平时只显示一排点，把顶部空间让给内容；页名只在长按拖动时出现。
- * 每个点额外挂了 Role.Button + onClick 语义，所以 TalkBack 也能逐个点选。
+ * 手势判定（修掉旧版把“滑页蹭到点栏”当成跳页的两个 bug）：
+ * 1. 轻点：只有手指抬起时位移仍在 touchSlop 内、且事件未被消费的干净点击才触发 `onJump`；
+ *    手指横滑离开（超过 touchSlop）松手时**不跳页**，让外层 pager / 列表正常处理滑动。
+ * 2. 长按拖动：长按触发展开；拖动过程中调用 `onPreview` 预览目标页，`expanded` 一旦因手势取消 / 组件销毁中断
+ *    也会在 `finally` 里复位，绝不出现 `labels.size` 变化（录入页 6↔7 个点）后卡在展开态的情况。
+ * 3. 延迟收缩任务用 `shrinkJob` 记录并在每次新按下时立即取消，不再出现“130ms 内重新长按被中途缩回”。
  */
 @Composable
 public fun PageDots(
     labels: List<String>,
     current: Int,
     onJump: (Int) -> Unit,
-    onPreview: (Int) -> Unit,
+    onPreview: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
     filled: List<Boolean>? = null,
 ) {
@@ -93,49 +91,86 @@ public fun PageDots(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     var expanded by remember { mutableStateOf(false) }
-    var scrubIndex by remember { mutableIntStateOf(current) }
+    var scrubIndex by remember { mutableIntStateOf(current.coerceIn(0, labels.lastIndex)) }
+    var shrinkJob by remember { mutableStateOf<Job?>(null) }
     val slotPx = with(density) { SlotWidth.toPx() }
+    val touchSlop = with(density) { 16.dp.toPx() }
     val safeCurrent = current.coerceIn(0, labels.lastIndex)
 
+    val currentLabels by rememberUpdatedState(labels)
+    val currentOnJump by rememberUpdatedState(onJump)
+    val currentOnPreview by rememberUpdatedState(onPreview)
+
     fun indexAt(x: Float, width: Float): Int {
-        val raw = (x - width / 2f) / slotPx + (labels.size - 1) / 2f
-        return raw.roundToInt().coerceIn(0, labels.size - 1)
+        val list = currentLabels
+        val raw = (x - width / 2f) / slotPx + (list.size - 1) / 2f
+        return raw.roundToInt().coerceIn(0, list.lastIndex)
+    }
+
+    // labels.size 变化（6 <-> 7 个点）时收掉进行中的展开态，保持状态干净
+    LaunchedEffect(labels.size) {
+        expanded = false
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = BarHeight)
-            .pointerInput(labels.size, slotPx) {
+            .pointerInput(labels.size, slotPx, touchSlop) {
+                val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 awaitEachGesture {
+                    shrinkJob?.cancel()
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val width = size.width.toFloat()
-                    val longPress = awaitLongPressOrCancellation(down.id)
-                    if (longPress == null) {
+
+                    // 阶段一：在长按超时内监听手指 —— 抬起=干净轻点、移动超 slop=滑动取消、超时=进入长按拖动。
+                    // 绝不先调 awaitLongPressOrCancellation 再补等 UP：它返回 null 时 UP 已经被消费掉，再等就死锁。
+                    val cancelledBySlop = awaitPressEndOrTimeout(down, longPressTimeout, touchSlop)
+                    if (cancelledBySlop == PressResult.TAP) {
                         haptics.tap()
-                        onJump(indexAt(down.position.x, width))
+                        currentOnJump(indexAt(down.position.x, width))
                         return@awaitEachGesture
                     }
+                    if (cancelledBySlop == PressResult.CANCELLED) {
+                        // 让外层（HorizontalPager / 可滚动容器）正常接管这次滑动
+                        return@awaitEachGesture
+                    }
+
+                    // 阶段二：已进入长按拖动（scrub）
                     haptics.confirm()
                     expanded = true
-                    scrubIndex = indexAt(longPress.position.x, width)
-                    onPreview(scrubIndex)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val next = indexAt(change.position.x, width)
-                        if (next != scrubIndex) {
-                            haptics.tick()
-                            scrubIndex = next
-                            onPreview(next)
+                    scrubIndex = indexAt(down.position.x, width)
+                    currentOnPreview(scrubIndex)
+                    var completed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                completed = true
+                                break
+                            }
+                            val next = indexAt(change.position.x, width)
+                            if (next != scrubIndex) {
+                                haptics.tick()
+                                scrubIndex = next
+                                currentOnPreview(next)
+                            }
+                            change.consume()
                         }
-                        change.consume()
-                    }
-                    onJump(scrubIndex)
-                    scope.launch {
-                        delay(RestShrinkDelay)
-                        expanded = false
+                    } catch (c: CancellationException) {
+                        throw c
+                    } finally {
+                        if (completed) {
+                            currentOnJump(scrubIndex.coerceIn(0, currentLabels.lastIndex))
+                        }
+                        shrinkJob?.cancel()
+                        shrinkJob = scope.launch {
+                            delay(RestShrinkDelay)
+                            expanded = false
+                        }
+                        if (!completed) expanded = false
                     }
                 }
             },
@@ -170,12 +205,9 @@ public fun PageDots(
                     label = "dotColor-$index",
                 )
 
-                // 新出现的点（录入页第 7 个“总分排名”）淡入 + 轻微放大；
-                // 其余点首帧也走同一段，但时间很短，不抢戏。
                 val appear = remember { Animatable(0f) }
-                val appearDuration = motionDuration(Motion.Normal)
                 LaunchedEffect(Unit) {
-                    appear.animateTo(1f, tween(appearDuration, easing = Motion.Decelerate))
+                    appear.animateTo(1f)
                 }
 
                 Box(
@@ -204,7 +236,6 @@ public fun PageDots(
             }
         }
 
-        // 平时不占位置：只有长按拖动时才在点上方浮出当前页名称。
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn(effects<Float>(MotionTier.Fast)),
@@ -225,6 +256,35 @@ public fun PageDots(
     }
 }
 
+private enum class PressResult { TAP, LONG_PRESS, CANCELLED }
+
+/**
+ * 阶段一手势追踪：从按下开始，返回 [PressResult]：
+ * - 超时前抬起：消费抬起事件并返回 [PressResult.TAP]；
+ * - 位移 > slop 或指针丢失/取消：返回 [PressResult.CANCELLED]（不消费移动事件，交给外层 pager）；
+ * - 按住超过 [timeoutMillis] 未抬起：返回 [PressResult.LONG_PRESS]（`withTimeoutOrNull` 会正确取消挂起中的 awaitPointerEvent）。
+ */
+private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.awaitPressEndOrTimeout(
+    down: PointerInputChange,
+    timeoutMillis: Long,
+    slopPx: Float,
+): PressResult = withTimeoutOrNull(timeoutMillis) {
+    while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull PressResult.CANCELLED
+        if (!change.pressed) {
+            change.consume()
+            return@withTimeoutOrNull PressResult.TAP
+        }
+        val dx = change.position.x - down.position.x
+        val dy = change.position.y - down.position.y
+        if (hypot(dx.toDouble(), dy.toDouble()) > slopPx) {
+            return@withTimeoutOrNull PressResult.CANCELLED
+        }
+    }
+    @Suppress("UNREACHABLE_CODE")
+    PressResult.CANCELLED
+} ?: PressResult.LONG_PRESS
 
 @Composable
 private fun dotColor(filled: Boolean, hasFilled: Boolean, current: Boolean, scrubTarget: Boolean): Color = when {

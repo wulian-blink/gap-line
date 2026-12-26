@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +76,6 @@ import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Stats
 import com.gaokao.score.core.Subject
 import java.util.Locale
-import kotlinx.coroutines.launch
 
 /** 多选态下能做的事。 */
 internal enum class HistoryAction(
@@ -115,7 +112,6 @@ public fun HistoryScreen(
         onScopeChange = onScopeChange,
         onPageLeft = { index -> listStates[index].scrollToItem(0) },
     )
-    val coroutine = rememberCoroutineScope()
     var showAllRecords by remember { mutableStateOf(false) }
 
     // 当前页列表向上滚过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
@@ -123,7 +119,7 @@ public fun HistoryScreen(
         if (pagerState.isScrollInProgress) {
             null
         } else {
-            val state = listStates[pagerState.settledPage.coerceIn(0, listStates.lastIndex)]
+            val state = listStates[pagerState.currentPage.coerceIn(0, listStates.lastIndex)]
             if (state.firstVisibleItemIndex > 0) Int.MAX_VALUE else state.firstVisibleItemScrollOffset
         }
     }
@@ -131,6 +127,7 @@ public fun HistoryScreen(
     ScopePagerScaffold(
         pagerState = pagerState,
         collapsed = topBarCollapsed,
+        onScopeChange = onScopeChange,
         modifier = modifier,
         header = {
             Text(
@@ -153,9 +150,7 @@ public fun HistoryScreen(
                 onDeleteRecords = onDeleteRecords,
                 onOpenSubject = { subject ->
                     val target = Subject.ORDER.indexOf(subject) + 1
-                    if (target > 0) {
-                        coroutine.launch { pager.animateScrollToPage(target) }
-                    }
+                    if (target > 0) onScopeChange(target)
                 },
                 onOpenAllRecords = { showAllRecords = true },
             )
@@ -254,8 +249,9 @@ private fun TrendTotalPage(
                         title = "总分趋势",
                         values = snapshot.trend.map { it.total },
                         dates = snapshot.trend.map { it.date },
-                        target = assessment.targetLine?.total,
-                        note = "只统计六科完整记录",
+                        target = assessment.targetTotal,
+                        targetValues = snapshot.trend.map { it.targetTotal },
+                        note = "只统计六科完整记录；虚线为历次考试当时的目标线",
                     )
                 }
                 item { TargetGapComposition(assessment = assessment, onOpenSubject = onOpenSubject) }
@@ -323,12 +319,17 @@ private fun TrendSubjectPage(
     val targetLine = snapshot.assessment?.targetLine
     val target = targetLine?.targetOf(subject, basis)
     val latest = summary.latest
-    val comparison = latest?.let {
+    // 小测（未完整记录）没有总分，不能拿它的单科分跟“整份六科完整考试”推出来的目标线比差距：
+    // 只有最新点本身是完整考试时才算目标差；否则提示“小测不计目标差”。
+    val comparison = latest?.takeIf { it.complete }?.let {
         ScoreEngine.compareSubject(subject, it.value, targetLine, basis)
     }
-    val latestRank = latest?.rank
-    val previousRank = points.dropLast(1).lastOrNull { it.rank != null }?.rank
-    val rankDelta = if (latestRank != null && previousRank != null) latestRank - previousRank else null
+    // 排名对比：在最近两条带排名的记录之间比；名次差值 = 本次名次 - 上次名次（负数 = 名次前进 = 进步 = 绿，与 rankChangeColor 一致）。
+    val rankedPoints = points.filter { it.rank != null }
+    val latestRank = latest?.rank ?: rankedPoints.lastOrNull()?.rank
+    val lastRankedIndex = rankedPoints.lastIndex
+    val prevRankPoint = if (lastRankedIndex >= 1) rankedPoints[lastRankedIndex - 1] else null
+    val rankDelta = latestRank?.let { cur -> prevRankPoint?.rank?.let { prev -> cur - prev } }
     val rows = remember(points) {
         points.mapIndexed { index, point -> point to points.getOrNull(index - 1) }.asReversed()
     }
@@ -367,7 +368,11 @@ private fun TrendSubjectPage(
                     ),
                     KpiItem(
                         label = "目标差",
-                        value = if (comparison?.hasTarget == true) formatDelta(comparison.delta) else "—",
+                        value = when {
+                            comparison?.hasTarget == true -> formatDelta(comparison.delta)
+                            latest != null && !latest.complete -> "小测不计"
+                            else -> "—"
+                        },
                         color = if (comparison?.hasTarget == true) {
                             gapColor(comparison.direction, comparison.level)
                         } else {
@@ -377,7 +382,12 @@ private fun TrendSubjectPage(
                     KpiItem(
                         label = "排名",
                         value = latestRank?.toString() ?: "—",
-                        caption = rankDelta?.let { "较上次 ${formatSigned(it)}" },
+                        caption = when {
+                            rankDelta == null -> null
+                            rankDelta < 0 -> "前进 ${-rankDelta} 名"
+                            rankDelta > 0 -> "后退 $rankDelta 名"
+                            else -> "名次持平"
+                        },
                         captionColor = rankChangeColor(rankDelta),
                     ),
                 ),
@@ -388,8 +398,9 @@ private fun TrendSubjectPage(
                 title = "${subject.label}趋势",
                 values = points.map { it.value },
                 dates = points.map { it.date },
-                target = target,
-                note = if (includeQuizzes) "含小测" else "只完整考试",
+                // 混合了小测时不画完整考试目标虚线，避免把单科小测的 y 轴拉开
+                target = if (includeQuizzes) null else target,
+                note = if (includeQuizzes) "含小测（目标差与参考线只在完整考试口径展示）" else "只完整考试",
             )
         }
         item {
