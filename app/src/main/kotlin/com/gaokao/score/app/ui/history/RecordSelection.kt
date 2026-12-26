@@ -1,10 +1,10 @@
 package com.gaokao.score.app.ui.history
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -14,9 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.gaokao.score.app.ui.MotionTier
 import com.gaokao.score.app.ui.effects
 import com.gaokao.score.app.ui.spatial
@@ -85,14 +86,16 @@ internal fun RecordSelectionHost(
     val availableIds = remember(allSheets) { allSheets.map { it.id }.toSet() }
     LaunchedEffect(availableIds) { state.retain(availableIds) }
 
-    val barSlideSpec = spatial<IntOffset>(MotionTier.Default)
+    // 用高度展开/收起而不是 slide：slide 只挪摆放偏移、不改占位高度，横条淡出后布局仍占着高度，
+    // 等弹簧尾巴走完才一次性把位置让出来，下方内容就会「先干等、再慢半拍回落」。
+    val barSizeSpec = spatial<IntSize>(MotionTier.Default)
     val barFadeInSpec = effects<Float>(MotionTier.Default)
     val barFadeOutSpec = effects<Float>(MotionTier.Fast)
 
     AnimatedVisibility(
         visible = state.selecting,
-        enter = slideInVertically(barSlideSpec) { -it } + fadeIn(barFadeInSpec),
-        exit = slideOutVertically(barSlideSpec) { -it } + fadeOut(barFadeOutSpec),
+        enter = expandVertically(barSizeSpec, expandFrom = Alignment.Top) + fadeIn(barFadeInSpec),
+        exit = shrinkVertically(barSizeSpec, shrinkTowards = Alignment.Top) + fadeOut(barFadeOutSpec),
         modifier = modifier,
     ) {
         SelectionBar(
