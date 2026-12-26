@@ -5,6 +5,7 @@
   tools/check.py                      # 全量检查
   tools/check.py --only entry,data    # 只跑指定阶段（自动补齐依赖阶段）
   tools/check.py --only app --force   # 忽略内容哈希缓存，强制重编
+  tools/check.py --jobs 2             # 并行阶段数（默认 0 = 自动）
   tools/check.py --list               # 列出阶段与依赖
   tools/check.py --format text        # 强制人类可读输出
 
@@ -12,25 +13,28 @@
 依赖下载、kotlinc 调用、内容哈希缓存、NDJSON 输出，以及 entry/data 离线驱动源码（运行时写到
 $CACHE/gen/）。R.kt 是给 kotlinc 的资源 id 桩，必须留在仓库里。
 
-阶段：deps → res → core → app → tests → entry → data
+阶段（deps 完成后 core 接上，之后 app / entry / data 可并行；res 独立）：
   deps   解析版本并确保编译器/依赖 jar 在缓存里
   res    资源 / AndroidManifest / R.kt 桩一致性自检（纯 Python）
   core   编译并运行 :core 规则断言（VerifyMain）
   app    全量 app 类型检查（0 error / 0 warning 强制）
-  tests  单测源码类型检查（不运行）
-  entry  录入状态机 + DraftCoordinator 离线断言
-  data   数据层离线断言（迁移 / 校验 / zip 编解码 / ScoreService）
-依赖：core←deps；app←core；tests←app；entry←core；data←core
+  entry  录入状态机 + DraftCoordinator 离线断言（含 EntryStateSpec / EntryStateTest 源码检查）
+  data   数据层离线断言（迁移 / 校验 / zip 编解码 / ScoreService；含 DataSpec / DataSpecTest）
+依赖：core←deps；app/entry/data←deps+core；res 无依赖。
+并行：--jobs N 控制同时运行的阶段数（默认自动：3，内存不足降到 1~2）；
+      前置阶段失败则依赖它的阶段标 skipped，独立阶段继续跑完并汇总错误。
 
 AI 契约：
-  - stdout 被管道/工具捕获时逐行输出 NDJSON（阶段结果一行 + 最后一行 result）。
+  - stdout 被管道/工具捕获时逐行输出 NDJSON：stage_start / stage / result 事件（按完成顺序）。
   - 退出码：0 全部通过；1 参数错误；2 环境/网络/依赖错误；3 检查不通过
     （编译错误、Kotlin warning、断言失败）。
   - 编译产物按源文件内容哈希缓存（stamp-<stage>.json），命中时跳过编译；
-    core/entry/data 仍会运行断言，tests 直接跳过。
+    core/entry/data 仍会运行断言。
   - 失败行的 errors[] 已从 kotlinc 日志里抽出 file/line/col/message，日志在 log 字段。
+  - entry/data：out-app 已是最新时只编译 spec/driver 复用 out-app（快路径），否则回退子集编译。
 """
 import argparse
+import concurrent.futures
 import fcntl
 import glob
 import hashlib
@@ -40,6 +44,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.request
@@ -59,13 +64,15 @@ STAGES = {
     "res": {"label": "资源/Manifest/R 桩自检", "prereq": []},
     "core": {"label": "core 规则断言", "prereq": ["deps"]},
     "app": {"label": "app 类型检查（0 warning）", "prereq": ["deps", "core"]},
-    "tests": {"label": "单测源码类型检查", "prereq": ["deps", "core", "app"]},
     "entry": {"label": "录入状态机断言", "prereq": ["deps", "core"]},
     "data": {"label": "数据层断言", "prereq": ["deps", "core"]},
 }
-ORDER = ["deps", "res", "core", "app", "tests", "entry", "data"]
+ORDER = ["deps", "res", "core", "app", "entry", "data"]
 
 FORCE = False
+# kotlinc 后端代码生成并行度（-Xbackend-threads）。实测 app 编译单跑 111.8s -> 97.7s；
+# 只有在本次计划不会并发编译（min(jobs, 阶段宽度) == 1）时才开，并行时维持 1 免得抢核。
+BACKEND_THREADS = 1
 
 CORE_MAIN = os.path.join(ROOT, "core/src/main/kotlin/com/gaokao/score/core")
 CORE_TEST = os.path.join(ROOT, "core/src/test/kotlin/com/gaokao/score/core")
@@ -102,16 +109,19 @@ class Reporter:
     def __init__(self, ndjson):
         self.ndjson = ndjson
         self.t0 = time.time()
+        self.lock = threading.Lock()
 
     def emit(self, obj):
         if self.ndjson:
             obj = dict(obj)
             obj.setdefault("t", round(time.time() - self.t0, 2))
-            print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), flush=True)
+            with self.lock:
+                print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), flush=True)
 
     def say(self, text=""):
         if not self.ndjson:
-            print(text, flush=True)
+            with self.lock:
+                print(text, flush=True)
 
 
 def fmt_ms(ms):
@@ -298,7 +308,8 @@ def fallback_lines(text, cap=15):
 
 
 def kotlinc(args, log_path):
-    cmd = ["java", "-Xmx2g", "-cp", compiler_cp(), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"] + args
+    cmd = ["java", "-Xmx2g", "-cp", compiler_cp(), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+           "-Xbackend-threads=%d" % BACKEND_THREADS] + args
     r = subprocess.run(cmd, capture_output=True, text=True)
     out = (r.stdout or "") + (r.stderr or "")
     with open(log_path, "w", encoding="utf-8") as f:
@@ -891,31 +902,20 @@ def stage_app():
     return {"detail": ("编译缓存命中；" if cached else "") + "通过，共 %d 个 class（0 warning）" % n, "cached": cached}
 
 
-def stage_tests():
-    files = [
-        os.path.join(TEST_DATA, "DataSpec.kt"), os.path.join(TEST_DATA, "DataSpecTest.kt"),
-        os.path.join(TEST_ENTRY, "EntryStateSpec.kt"), os.path.join(TEST_ENTRY, "EntryStateTest.kt"),
-    ]
-    h = content_hash([SELF] + files, deps_sig() + stamp_hash("app") + stamp_hash("core"))
-    out = os.path.join(CACHE, "out-app-tests")
-    log = os.path.join(CACHE, "tests-compile.log")
-    cached = fresh("tests", h, out)
-    t0 = time.time()
-    if not cached:
-        tmp = fresh_build_dir(out)
-        compile_or_fail("tests", [
-            "-d", tmp,
-        ] + files + [
-            "-classpath", ":".join([
-                libs_cp(), os.path.join(CACHE, "out-app"), os.path.join(CACHE, "out-core"),
-                os.path.join(CACHE, "junit-4.13.2.jar"), os.path.join(CACHE, "hamcrest-core-1.3.jar"),
-            ]),
-            "-Xfriend-paths=" + os.path.join(CACHE, "out-app") + "," + os.path.join(CACHE, "out-core"),
-        ] + app_plugin_args()[1:] + ["-no-stdlib", "-no-reflect", "-jvm-target", "17"], log)
-        swap_out(tmp, out)
-        save_stamp("tests", h, int((time.time() - t0) * 1000))
-    n = count_classes(out)
-    return {"detail": ("编译缓存命中；" if cached else "") + "单测源码类型检查通过（%d 个 class）" % n, "cached": cached}
+def junit_cp():
+    return ":".join([
+        os.path.join(CACHE, "junit-4.13.2.jar"),
+        os.path.join(CACHE, "hamcrest-core-1.3.jar"),
+    ])
+
+
+def app_fresh():
+    """out-app 是否就是当前源码的最新编译产物（entry/data 复用它的判据）。"""
+    out = os.path.join(CACHE, "out-app")
+    if not os.path.isdir(out) or not os.listdir(out):
+        return False
+    h = content_hash([APP_MAIN, os.path.join(TOOLS, "R.kt"), SELF], deps_sig() + stamp_hash("core"))
+    return stamp_hash("app") == h
 
 
 ENTRY_SOURCES = [
@@ -924,7 +924,7 @@ ENTRY_SOURCES = [
     os.path.join(DATA, "BackupCodec.kt"), os.path.join(DATA, "DataState.kt"),
     os.path.join(ENTRY, "EntryDraftState.kt"), os.path.join(ENTRY, "DraftCoordinator.kt"),
     os.path.join(ENTRY, "WheelSlots.kt"),
-    os.path.join(TEST_ENTRY, "EntryStateSpec.kt"),
+    os.path.join(TEST_ENTRY, "EntryStateSpec.kt"), os.path.join(TEST_ENTRY, "EntryStateTest.kt"),
 ]
 
 DATA_SOURCES = [
@@ -932,35 +932,63 @@ DATA_SOURCES = [
     os.path.join(DATA, "DataMigrations.kt"), os.path.join(DATA, "AppDataValidator.kt"),
     os.path.join(DATA, "BackupCodec.kt"), os.path.join(DATA, "DataState.kt"),
     os.path.join(DATA, "ScoreService.kt"),
-    os.path.join(TEST_DATA, "DataSpec.kt"),
+    os.path.join(TEST_DATA, "DataSpec.kt"), os.path.join(TEST_DATA, "DataSpecTest.kt"),
 ]
 
 
-def run_subset(stage, sources, driver_name, driver_source, out_name, main_class, all_passed_marker, label):
+def run_subset(stage, sources, fast_sources, driver_name, driver_source, out_name, main_class,
+               all_passed_marker, label):
     gen_dir = os.path.join(CACHE, "gen")
     os.makedirs(gen_dir, exist_ok=True)
     driver = os.path.join(gen_dir, driver_name)
     with open(driver, "w", encoding="utf-8") as f:
         f.write(driver_source)
-    sources = list(sources) + [driver]
-    h = content_hash([SELF] + sources, deps_sig() + stamp_hash("core"))
+    out_core = os.path.join(CACHE, "out-core")
+    out_app = os.path.join(CACHE, "out-app")
     out = os.path.join(CACHE, out_name)
     log = os.path.join(CACHE, "%s-compile.log" % stage)
-    cached = fresh(stage, h, out)
+    # 两种编译方式：
+    #   fast    out-app 新鲜时只编译 spec+driver，复用 out-app（-Xfriend-paths 同旧 tests 阶段）；
+    #   subset  自编数据/录入子集（app 过期时的兜底；--only entry 不会拖上整个 app）。
+    # 先看旧 stamp 命中哪种模式，避免"上个 run 用 subset、下个 run 发现 app 新鲜又切 fast"的白编。
+    fast_ok = (not FORCE) and app_fresh()
+    fast_hash = content_hash([SELF] + list(fast_sources) + [driver],
+                             deps_sig() + stamp_hash("core") + stamp_hash("app") + "fast")
+    subset_hash = content_hash([SELF] + list(sources) + [driver], deps_sig() + stamp_hash("core") + "subset")
+    exists = os.path.isdir(out) and bool(os.listdir(out))
+    st = stamp_hash(stage)
+    cached = False
+    mode = "subset"
+    if (not FORCE) and exists:
+        if st == subset_hash:
+            mode, cached = "subset", True
+        elif st == fast_hash and fast_ok:
+            mode, cached = "fast", True
+    if not cached:
+        mode = "fast" if fast_ok else "subset"
+    if mode == "fast":
+        comp_sources = list(fast_sources) + [driver]
+        classpath = ":".join([libs_cp(), out_app, out_core, junit_cp()])
+        extra = ["-Xfriend-paths=" + out_app + "," + out_core]
+        h = fast_hash
+    else:
+        comp_sources = list(sources) + [driver]
+        classpath = ":".join([libs_cp(), out_core, junit_cp()])
+        extra = []
+        h = subset_hash
     t0 = time.time()
     if not cached:
         tmp = fresh_build_dir(out)
         compile_or_fail(stage, [
             "-d", tmp,
-        ] + sources + [
-            "-classpath", libs_cp() + ":" + os.path.join(CACHE, "out-core"),
-        ] + app_plugin_args()[1:] + ["-no-stdlib", "-no-reflect", "-jvm-target", "17"], log)
+        ] + comp_sources + [
+            "-classpath", classpath,
+        ] + extra + app_plugin_args()[1:] + ["-no-stdlib", "-no-reflect", "-jvm-target", "17"], log)
         swap_out(tmp, out)
         save_stamp(stage, h, int((time.time() - t0) * 1000))
-    r = subprocess.run(
-        ["java", "-cp", ":".join([out, libs_cp(), os.path.join(CACHE, "out-core")]), main_class],
-        capture_output=True, text=True,
-    )
+    fast = mode == "fast"
+    run_cp = ":".join([out, out_app, out_core, libs_cp()]) if fast else ":".join([out, libs_cp(), out_core])
+    r = subprocess.run(["java", "-cp", run_cp, main_class], capture_output=True, text=True)
     run_out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0 or all_passed_marker not in r.stdout:
         run_log = os.path.join(CACHE, "%s-run.log" % stage)
@@ -972,26 +1000,31 @@ def run_subset(stage, sources, driver_name, driver_source, out_name, main_class,
             errors=[{"message": l} for l in lines[-25:]], log=run_log,
             next_step="修复后重跑 tools/check.py --only %s" % stage,
         )
-    return {"detail": ("编译缓存命中；" if cached else "") + "%s通过" % label, "cached": cached}
+    prefix = "编译缓存命中；" if cached else ("复用 out-app 编译 spec；" if fast else "")
+    return {"detail": prefix + "%s通过" % label, "cached": cached}
 
 
 def stage_entry():
     return run_subset(
-        "entry", ENTRY_SOURCES, "EntryCheck.kt", ENTRY_DRIVER, "out-entrycheck",
+        "entry", ENTRY_SOURCES,
+        [os.path.join(TEST_ENTRY, "EntryStateSpec.kt"), os.path.join(TEST_ENTRY, "EntryStateTest.kt")],
+        "EntryCheck.kt", ENTRY_DRIVER, "out-entrycheck",
         "com.gaokao.score.app.ui.entry.EntryCheck", "ALL ENTRY CHECKS PASSED", "录入状态机断言",
     )
 
 
 def stage_data():
     return run_subset(
-        "data", DATA_SOURCES, "DataCheck.kt", DATA_DRIVER, "out-datacheck",
+        "data", DATA_SOURCES,
+        [os.path.join(TEST_DATA, "DataSpec.kt"), os.path.join(TEST_DATA, "DataSpecTest.kt")],
+        "DataCheck.kt", DATA_DRIVER, "out-datacheck",
         "com.gaokao.score.app.data.DataCheck", "ALL DATA CHECKS PASSED", "数据层断言",
     )
 
 
 STAGE_FUNCS = {
     "deps": stage_deps, "res": stage_res, "core": stage_core, "app": stage_app,
-    "tests": stage_tests, "entry": stage_entry, "data": stage_data,
+    "entry": stage_entry, "data": stage_data,
 }
 
 
@@ -1019,14 +1052,51 @@ def resolve_plan(requested):
     return [s for s in ORDER if s in needed]
 
 
+def plan_width(plan):
+    """本次计划最多能同时跑几个阶段（DAG 的层宽，用来判断是否值得给编译开多线程）。"""
+    levels = {}
+    for s in plan:
+        lvl = 0
+        for p in STAGES[s]["prereq"]:
+            if p in levels:
+                lvl = max(lvl, levels[p] + 1)
+        levels[s] = lvl
+    if not levels:
+        return 0
+    counts = {}
+    for v in levels.values():
+        counts[v] = counts.get(v, 0) + 1
+    return max(counts.values())
+
+
+def auto_jobs():
+    """默认并行度：3；MemAvailable 不足时降到 1~2，避免三个 kotlinc JVM 抢内存。"""
+    jobs = 3
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+                    if avail_kb < 1500 * 1024:
+                        jobs = 1
+                    elif avail_kb < 2500 * 1024:
+                        jobs = 2
+                    break
+    except Exception:  # noqa: BLE001
+        pass
+    return max(1, min(jobs, os.cpu_count() or 1))
+
+
 def main(argv=None):
-    global FORCE
+    global FORCE, BACKEND_THREADS
     p = Parser(
         prog="tools/check.py",
         description="本机检查编排器（AI 优先：分阶段、NDJSON、退出码 0/1/2/3）",
     )
     p.add_argument("--only", help="只跑这些阶段（逗号分隔）：" + ",".join(ORDER) + "；自动补齐依赖阶段")
     p.add_argument("--force", action="store_true", help="忽略内容哈希缓存，强制重新编译")
+    p.add_argument("--jobs", type=int, default=0,
+                   help="并行阶段数；0 或缺省 = 自动（默认 3，内存不足降到 1~2）")
     p.add_argument("--format", choices=["auto", "text", "ndjson"], default="auto",
                    help="输出格式；auto = stdout 是终端用 text，否则 ndjson")
     p.add_argument("--list", action="store_true", help="列出阶段与依赖关系")
@@ -1057,6 +1127,11 @@ def main(argv=None):
     else:
         requested = list(ORDER)
     plan = resolve_plan(requested)
+    jobs = args.jobs if args.jobs > 0 else auto_jobs()
+    jobs = max(1, min(jobs, len(plan)))
+    width = plan_width(plan)
+    if min(jobs, width) <= 1:
+        BACKEND_THREADS = max(1, min(4, (os.cpu_count() or 1) // 2))
 
     for tool in ("java",):
         if shutil.which(tool) is None:
@@ -1078,57 +1153,104 @@ def main(argv=None):
             print("另一个检查正在运行，等待锁释放……", flush=True)
         fcntl.flock(lock_file, fcntl.LOCK_EX)
 
-    rep.emit({"event": "run", "plan": plan, "cache": CACHE})
+    rep.emit({"event": "run", "plan": plan, "cache": CACHE, "jobs": jobs})
+    if not rep.ndjson:
+        print("计划：%s（并行 %d）" % (" → ".join(plan), jobs), flush=True)
+
+    prereq_in_plan = {name: [d for d in STAGES[name]["prereq"] if d in plan] for name in plan}
+    order_index = {name: i for i, name in enumerate(plan)}
+    done = {}
     results = []
-    exit_code = 0
-    for i, name in enumerate(plan, 1):
-        rep.say("==> [%d/%d] %s（%s）" % (i, len(plan), STAGES[name]["label"], name))
+
+    def run_stage(name):
         t0 = time.time()
+        rep.emit({"event": "stage_start", "stage": name})
+        rep.say("[%s] 开始" % name)
         try:
             info = STAGE_FUNCS[name]() or {}
             ms = int((time.time() - t0) * 1000)
             rec = {"stage": name, "status": "pass", "ms": ms}
             rec.update(info)
-            results.append(rec)
-            rep.emit(dict(event="stage", **rec))
-            if not rep.ndjson:
-                print("    通过 %s：%s" % (fmt_ms(ms), rec.get("detail", "")), flush=True)
         except CheckFailure as e:
             ms = int((time.time() - t0) * 1000)
-            rec = {
-                "stage": name, "status": "fail", "ms": ms, "code": e.code,
-                "message": e.message, "errors": e.errors, "log": e.log, "next": e.next_step,
-            }
-            results.append(rec)
-            rep.emit(dict(event="stage", **rec))
-            if not rep.ndjson:
-                print("    失败 %s：%s" % (fmt_ms(ms), e.message), flush=True)
-                for er in e.errors[:30]:
-                    if isinstance(er, dict):
-                        loc = ""
-                        if er.get("file"):
-                            loc = "%s:%s:%s " % (er.get("file"), er.get("line", 0), er.get("col", 0))
-                        print("      %s%s" % (loc, er.get("message", "")), flush=True)
-                    else:
-                        print("      %s" % er, flush=True)
-                if e.log:
-                    print("    日志：%s" % e.log, flush=True)
-                if e.next_step:
-                    print("    下一步：%s" % e.next_step, flush=True)
-            exit_code = e.exit_code
-            break
+            rec = {"stage": name, "status": "fail", "ms": ms, "exit": e.exit_code, "code": e.code,
+                   "message": e.message, "errors": e.errors, "log": e.log, "next": e.next_step}
+        return rec
+
+    def report(rec):
+        rep.emit(dict(event="stage", **rec))
+        if rec["status"] == "pass":
+            rep.say("[%s] 通过 %s：%s" % (rec["stage"], fmt_ms(rec["ms"]), rec.get("detail", "")))
+            return
+        if rec["status"] == "skipped":
+            rep.say("[%s] 跳过：%s" % (rec["stage"], rec.get("reason", "前置阶段未通过")))
+            return
+        rep.say("[%s] 失败 %s：%s" % (rec["stage"], fmt_ms(rec["ms"]), rec["message"]))
+        for er in rec.get("errors", [])[:30]:
+            if isinstance(er, dict):
+                loc = ""
+                if er.get("file"):
+                    loc = "%s:%s:%s " % (er.get("file"), er.get("line", 0), er.get("col", 0))
+                rep.say("      %s%s" % (loc, er.get("message", "")))
+            else:
+                rep.say("      %s" % er)
+        if rec.get("log"):
+            rep.say("    日志：%s" % rec["log"])
+        if rec.get("next"):
+            rep.say("    下一步：%s" % rec["next"])
+
+    pending = list(plan)
+    running = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        while pending or running:
+            for name in list(pending):
+                if len(running) >= jobs:
+                    break
+                pre = prereq_in_plan[name]
+                if any(done.get(d) != "pass" for d in pre):
+                    continue
+                pending.remove(name)
+                running[pool.submit(run_stage, name)] = name
+            if not running:
+                if pending:
+                    name = pending.pop(0)
+                    rec = {"stage": name, "status": "skipped", "ms": 0, "reason": "前置阶段未通过"}
+                    done[name] = "skipped"
+                    results.append(rec)
+                    report(rec)
+                    continue
+                break
+            finished, _ = concurrent.futures.wait(
+                list(running), return_when=concurrent.futures.FIRST_COMPLETED)
+            for fut in finished:
+                name = running.pop(fut)
+                rec = fut.result()
+                done[name] = rec["status"]
+                results.append(rec)
+                report(rec)
+
+    results.sort(key=lambda r: order_index[r["stage"]])
+    fails = [r for r in results if r["status"] == "fail"]
+    if any(r.get("exit") == 2 for r in fails):
+        exit_code = 2
+    elif fails:
+        exit_code = 3
+    else:
+        exit_code = 0
 
     total_ms = int((time.time() - start) * 1000)
-    final = {"event": "result", "ok": exit_code == 0, "exit": exit_code, "ms": total_ms, "stages": results}
+    final = {"event": "result", "ok": exit_code == 0, "exit": exit_code, "ms": total_ms,
+             "jobs": jobs, "stages": results}
     if exit_code != 0:
-        final["failedStage"] = results[-1]["stage"] if results else None
+        final["failedStage"] = fails[0]["stage"] if fails else None
+        final["failedStages"] = [r["stage"] for r in fails]
     rep.emit(final)
     if not rep.ndjson:
         if exit_code == 0:
             print("全部通过（总耗时 %s）" % fmt_ms(total_ms), flush=True)
         else:
-            print("检查失败：%s（exit %d，总耗时 %s）" % (
-                final.get("failedStage"), exit_code, fmt_ms(total_ms)), flush=True)
+            names = "、".join(final.get("failedStages") or []) or "?"
+            print("检查失败：%s（exit %d，总耗时 %s）" % (names, exit_code, fmt_ms(total_ms)), flush=True)
     return exit_code
 
 

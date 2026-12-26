@@ -84,14 +84,24 @@ tools/check.py           # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typec
 
 ```bash
 tools/check.py --only entry,data   # 自动补齐 deps/core 等依赖阶段
-tools/check.py --list              # 阶段与依赖关系：deps,res,core,app,tests,entry,data
+tools/check.py --list              # 阶段与依赖关系：deps,res,core,app,entry,data
+tools/check.py --jobs 2            # 并行阶段数；默认自动（3，内存不足降到 1~2）
 ```
 
-- **AI 契约**：stdout 非终端时逐行 NDJSON（每阶段一行 + 末尾 `result`），退出码 `0` 通过 /
+- **并行调度**：deps → core 之后，app / entry / data 互不依赖，同时开跑（最多 `--jobs` 个），
+  所以全量重编墙钟时间从约 5 分钟降到约 2~3 分钟；单测源码类型检查已并入 entry/data 编译，
+  不再有独立的 tests 阶段。
+- **编译器真并行**：计划宽度为 1（单阶段串行，如 `--only app` 或 `--jobs 1`）时给 kotlinc 加
+  `-Xbackend-threads=4`（只并行后端代码生成），实测 app 类型检查单跑 111.8s → 97.7s；
+  三路并行时不加（实测并行全量 204s，加线程 210s，抢核无收益）。
+- **失败语义**：前置阶段失败时依赖它的阶段标 skipped，独立阶段继续跑完并汇总（`failedStages`），
+  不会第一个错就整体停；`--jobs 1` 可退回串行。
+- **AI 契约**：stdout 非终端时逐行 NDJSON（`stage_start` / 每阶段 `stage` / 末尾 `result`），退出码 `0` 通过 /
   `1` 参数 / `2` 环境或网络 / `3` 检查不通过；失败行的 `errors[]` 是解析过的
   `file/line/col/message`，完整日志在 `log`。
 - **内容哈希缓存**：`$CACHE/stamp-<stage>.json` 记录输入哈希，源文件没变就跳过编译
-  （core/entry/data 仍重跑断言）；`--force` 强制重编。
+  （core/entry/data 仍重跑断言）；`--force` 强制重编；entry/data 在 out-app 最新时只编译 spec/driver
+  复用 out-app，否则回退子集编译。
 - **离线驱动**：entry/data 的 `EntryCheck`/`DataCheck` 入口由 `check.py` 运行时写到 `$CACHE/gen/`，
   不再占仓库文件。
 

@@ -19,16 +19,16 @@
 ## 验证
 
 ```bash
-tools/check.py           # 手机/无 SDK 一键全检（flock 串行化）：
+tools/check.py           # 手机/无 SDK 一键全检（flock 串行化；core 之后 app/entry/data 并行）：
                         # 1) 资源/AndroidManifest/R 桩一致性自检
                         # 2) core 规则引擎断言
                         # 3) 全量 app Kotlin/Compose 类型检查（0 error / 0 warning 强制）
-                        # 4) 单测源码类型检查
-                        # 5) 录入状态机与 DraftCoordinator 并发断言
-                        # 6) 数据迁移/校验/真 zip 导入导出断言
+                        # 4) 录入状态机与 DraftCoordinator 断言（含 EntryStateSpec/EntryStateTest 编译检查）
+                        # 5) 数据迁移/校验/真 zip 导入导出断言（含 DataSpec/DataSpecTest 编译检查）
 
 tools/check.py --only entry,data   # 只跑指定阶段（自动补 deps/core 等依赖阶段）
 tools/check.py --only app --force  # 忽略内容哈希缓存强制重编
+tools/check.py --jobs 2            # 并行阶段数（默认自动：3，内存不足降为 1~2）
 tools/check.py --list              # 列出阶段与依赖
 tools/check.py --format text       # 强制人类可读输出（默认 stdout 非终端即 NDJSON）
 ```
@@ -38,6 +38,7 @@ tools/check.py --format text       # 强制人类可读输出（默认 stdout �
 退出码：`0` 全部通过、`1` 参数错误、`2` 环境/网络/依赖错误、`3` 检查不通过（编译错误 / Kotlin
 warning / 断言失败）。编译产物按源文件内容哈希缓存，未改动的阶段不再重复编译；失败时 NDJSON 的
 `errors[]` 已从 kotlinc 日志抽出 `file/line/col/message`。
+前置阶段失败时依赖它的阶段标 skipped，独立阶段继续跑完并汇总报错（不再第一个错就整体停）。
 
 ## 开发与构建
 
