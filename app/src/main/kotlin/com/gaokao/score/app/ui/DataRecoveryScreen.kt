@@ -1,6 +1,5 @@
 package com.gaokao.score.app.ui
 
-import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -47,10 +46,10 @@ internal fun DataRecoveryScreen(
     message: String,
     onImport: suspend (AppData) -> Result<Unit>,
     onReset: suspend () -> Result<Unit>,
+    onReload: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activity = context as? Activity
     var showReset by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
@@ -60,7 +59,7 @@ internal fun DataRecoveryScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             when (val result = BackupManager.import(context, uri)) {
-                is BackupManager.ImportResult.Success -> {
+                is com.gaokao.score.app.data.BackupCodec.ImportResult.Success -> {
                     val applied = onImport(result.data)
                     status = if (applied.isSuccess) {
                         "已导入备份"
@@ -68,7 +67,7 @@ internal fun DataRecoveryScreen(
                         "导入失败：${applied.exceptionOrNull()?.message ?: "未知错误"}"
                     }
                 }
-                is BackupManager.ImportResult.Failure -> status = result.reason
+                is com.gaokao.score.app.data.BackupCodec.ImportResult.Failure -> status = result.reason
             }
         }
     }
@@ -125,7 +124,7 @@ internal fun DataRecoveryScreen(
                 Text("重置为空数据")
             }
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { activity?.recreate() }) {
+            TextButton(onClick = onReload) {
                 Text("重新读取")
             }
             status?.let { text ->

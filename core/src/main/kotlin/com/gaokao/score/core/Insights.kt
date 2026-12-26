@@ -85,7 +85,7 @@ public object Insights {
             val lastThree = complete.takeLast(3)
             Subject.ORDER.mapNotNull { subject ->
                 val values = lastThree.map { sheet ->
-                    sheet.scoreOf(subject)?.value(basis) ?: return@mapNotNull null
+                    sheet.scoreOf(subject)?.valueOrNull(basis) ?: return@mapNotNull null
                 }
                 val target = assessment.targetLine?.targetOf(subject, basis)
                     ?: return@mapNotNull null

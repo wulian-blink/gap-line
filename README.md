@@ -19,7 +19,13 @@
 ## 验证
 
 ```bash
-tools/typecheck/run.sh   # 手机/无 SDK：类型检查 + core/entry/data 断言 + 资源自检
+tools/typecheck/run.sh   # 手机/无 SDK 一键全检（flock 串行化）：
+                        # 1) 资源/AndroidManifest/R 桩一致性自检
+                        # 2) core 规则引擎断言
+                        # 3) 全量 app Kotlin/Compose 类型检查（0 error / 0 warning 强制）
+                        # 4) 单测源码类型检查
+                        # 5) 录入状态机与 DraftCoordinator 并发断言（tools/entrycheck）
+                        # 6) 数据迁移/校验/真 zip 导入导出断言（tools/datacheck）
 ```
 
 ## 开发与构建

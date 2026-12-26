@@ -342,3 +342,44 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
 代价：schema 从 2 升到 3，旧版 App 读到新备份会拒绝（这是设计好的）；
 `examDate` 从 String 变可空，旧版 App 解码新 JSON 可能失败，因此**不建议降级安装**。
 旧安装里写死的 `2027-06-07` 不会自动变成“跟随日期”，需要在设置里点一次“恢复自动”。
+
+## ADR-17 · 2026-12-26 结构性重构：写入单出口、口径自洽、严格校验（schema v4）
+
+背景：v0.5.4 之后做系统缺陷审计，发现多条“平时看不出、特定时序必现”的数据丢失/竞态路径，以及 UI 状态机重复实现。
+这一轮不改视觉外观、不发版（不升 versionCode，留待下次新功能一起发），只做根因重构。
+
+决策：
+
+- **草稿只持有状态，写入归 `DraftCoordinator`（纯 Kotlin、可注入假仓库/时钟离线测）**：
+  - 进程级单例 `EntryRuntime` 持有唯一 `EntryDraftState` 与 `DraftCoordinator`，协程挂在进程级 `SupervisorJob` 上，旋屏不取消在途写库；`rememberSaveable` 的 `Saver.restore` 也返回 `EntryRuntime` 里的同一实例，避免 Bundle 快照回滚旋屏间隙的输入。
+  - `revision` 单调递增永不归零；`dirty` = 有分数时 `revision != savedRevision`，无分数时 `persisted`（表示需删除库中记录）。空的新稿填了又清空立即回到干净态，不空转。
+  - 自动保存通过草稿内部的 `MutableSharedFlow`（CONFLATED）`saveSignal` 触发，**不依赖 `snapshotFlow` 对主线程帧循环 `sendApplyNotifications()` 的依赖**（息屏/后台无帧时也能正常触发）。防抖循环只根据 `draft.dirty` 真实状态做判断，不依赖信号条数与编辑次数一一对应（避免合并信号被吞导致永久休眠）。
+  - 自动保存的 IO 写库放在 `NonCancellable` 中执行：事务要么完整写完并回写 `savedRevision`，要么完整抛错保留脏状态重试，绝不半途取消导致写了 DataStore 却没更新进度、或反过来。
+  - 所有切稿操作（换日期 / 「+」 / 历史打开）是 `suspend`：在同一把 `mutex` 内先 `flush` 当前稿成功，再切 id/日期，再从 `repo.current()` 重新读取目标记录载入。导入不 flush 旧稿而是直接 `replaceAll` 后重置草稿。
+  - 删除先写库成功后改内存草稿（失败草稿不丢）；撤销沿用只在 `id` 与 `revision` 都没变时删库生效。
+- **仓库层 `AppRepository` 收口所有写并发**：
+  - `state` 改为进程内 `StateFlow<AppDataState>`（含 `Loading`/`Ready`/`Failed`），在 `Dispatchers.Default` 上解析 JSON，`distinctUntilChanged` 原始串去重，`SharingStarted.Eagerly` 单份共享（修掉 MainActivity 和 AppRoot 各在 Main 线程解一遍 JSON 的问题）。
+  - 所有 `update` 共享仓库内部 `writeMutex`，写入前统一过 `DataMigrations` + `AppDataValidator` + 域映射零丢失 round-trip 校验。本地读盘同样严格校验：任何记录/分数线损坏都进入 `Failed` 恢复页，**绝不由 Mapper `mapNotNull` 悄悄丢行后当作正常数据继续写库**（也不再因 `lines` 空而悄悄换内置默认 15 档）。恢复页的“重新读取”调 `repository.reload()` 重触发流，不再 `activity.recreate()`。
+- **schema v4 与纯 JVM 备份编解码 `BackupCodec`**：
+  - v4 引入 `SettingsDto.examDateAuto`（nullable 以兼容 v3 缺字段解码；迁移后保证非 null）。`DataMigrations` 把 v1~v3 历史 `lines` 为空（旧含义=用内置默认）展开成真实的 15 档 DTO，保证此后删档位不会被“空即默认”复活。
+  - zip 编解码、迁移、校验放进零 Android 依赖的 `BackupCodec`，`tools/datacheck` 在纯 JVM 上直接跑真 zip 往返与畸形包断言（同名多个 `data.json`、超大前缀 bomb、缺 `schemaVersion`、未来版本、重复科目等）。
+  - SAF 导出优先 `openOutputStream(uri, "wt")` 截断写；不支持 `"wt"` 时回退 `ParcelFileDescriptor` + `channel.truncate(0)`。导出前协调器 `flush()` 落库草稿，保证导出的是刚输入的最新分数。
+  - Manifest `android:allowBackup="false"`（避免系统云备份在用户不知情时恢复旧库，与隐私说明一致）。
+- **原始分口径目标线自洽**：
+  - `ScoreLine.targetOf(subject, RAW)`：非再选科取 `raw`；再选科取 `raw ?: AssignScore.rawFor(assigned)` 估算。`ScoreLine.basisTotal(basis)` 在六科目标齐全时取 `targetSum(basis)`（保证 `totalDelta == Σ subject.delta`），否则退回 `total`。
+  - `ScoreEngine.pickTargetLine/ladder/assess` 增加 `basis` 参数按 `basisTotal(basis)` 选档，`Assessment` 显式携带 `targetTotal` / `achievedTotal`（UI 不再直接读 `targetLine.total` 画进度条）。`ScoreLine.target.assigned` 保留 `0..100`（兼容旧版缩放产生的 <30 目标），学生成绩赋分在录入层限定官方 `30..100` 且滚轮对历史越界值动态补档（`assignedSlotsWithCurrent`）。
+  - 新建/按总分重算分数线用 `core/TargetAllocator`（最大余数法 + 满分上界约束），保证六科赋分目标之和精确等于目标总分。
+- **UI 交互根因修复**：
+  - `ValueWheel`：外部追赶 effect 由 `LaunchedEffect(selectedIndex, ...)` 取消重启实现，正在进行的追赶会立即从新位置追新目标（不再因 `isScrollInProgress` 永久丢帧）；等待用户手指抬起（`userTouching`）才追；用户拨动结算不依赖 `active`（拨完马上滑走卡片也能存上）；`ready` 等 `visibleItemsInfo` 非空后才开。
+  - `PageDots`：轻点要求抬起时在 touchSlop 内（滑动手势蹭到点栏松手不跳页）；收缩任务 `shrinkJob` 在新按下时取消，`finally` 复位 `expanded`；不再传 `onPreview` 做途中切页（长按只在点栏高亮+浮标签，松手一次跳页，避免反复重组重型趋势页掉帧）。
+  - `rememberScopePager` + `ScopePagerScaffold`：**单一滚动驱动源**——外部跳页只改 `scope`（`onScopeChange`），由 `LaunchedEffect(safeScope)` 统一滚 pager；用户手势停稳才回写 `scope`。消除旧版 `scopeFromPager` 握手竞态与两处协程抢 pager 互斥锁的问题。
+  - `NumberPad` 改用 `Dialog`（自带遮罩/返回键/外部点击关闭/TalkBack 窗口隔离），越界输入给 `reject` 触觉反馈。
+  - 动效规范统一走 `Motion.kt` 的 `motionTween` / `spatial` / `effects`（页面零裸 `tween`）；`LocalMotionScale` 改用 API 26+ `ValueAnimator.areAnimatorsEnabled()` 并在 `ON_RESUME` 重读。
+- **小组件线程与广播安全**：
+  - Bitmap 一律在 `Dispatchers.Default` 预渲染（`renderBitmaps`），主线程只组装 RemoteViews 与调 `updateAppWidget`（修掉旧版在主线程画 Bitmap 的自相矛盾）。
+  - Provider/Receiver 使用 `goAsync` + `withTimeout(8_000)` + `finally { pendingResult.finish() }`，拿不到 `PendingResult` 直接放弃；Provider `onReceive` 只放行系统 widget 更新/尺寸变化广播。
+- **本机验证工具链加固（`tools/`）**：
+  - `resolve_versions.py` 从 `libs.versions.toml` + BOM POM 统一解析 Kotlin/coroutines/serialization/Compose AAR 坐标，不再在 3 个 shell 脚本里各写一份硬编码版本；
+  - 所有 kotlinc 调用走严格模式（退出码非 0 立即失败，绝不 `|| true`；classpath 精确来自 `libs-classpath.txt`，`android.jar` 放末尾防止它内置的 coroutines 类桩顶掉真 coroutines）；
+  - `run.sh` 现在依次跑：资源/清单/R 桩自检 → core 断言 → 全量 app 类型检查（0 warning 强制）→ 测试源码类型检查（`-Xfriend-paths`）→ `entrycheck`（含 DraftCoordinator 并发仿真）→ `datacheck`（含真 zip 测试）；
+  - `rescheck.py` 增加对 `AndroidManifest.xml` 资源引用与类路径、`R.kt` 桩与真实 `res/` 双向一致性、代码中 `R.*` 引用与桩一致性的检查。

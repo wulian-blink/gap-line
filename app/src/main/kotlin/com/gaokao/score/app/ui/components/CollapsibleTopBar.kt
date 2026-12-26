@@ -1,7 +1,6 @@
 package com.gaokao.score.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,7 +19,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.ui.Motion
-import com.gaokao.score.app.ui.motionDuration
+import com.gaokao.score.app.ui.motionTween
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 
 /** 内容向上滑过这么多就收起顶部；回到顶部才展开。 */
@@ -39,19 +39,17 @@ public fun CollapsibleTopBar(
     dots: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val stagger = motionDuration(Motion.CollapseStagger)
-    val fast = motionDuration(Motion.Fast)
-    val normal = motionDuration(Motion.Normal)
+    val stagger = Motion.CollapseStagger
 
-    // 动画规范要在 @Composable 上下文里取好：enter/exit 的 lambda 不是 @Composable。
-    val dotsExit = tween<IntSize>(fast, easing = Motion.Standard)
-    val dotsEnter = tween<IntSize>(fast, delayMillis = stagger, easing = Motion.Standard)
-    val headerExit = tween<IntSize>(normal, delayMillis = stagger, easing = Motion.Standard)
-    val headerEnter = tween<IntSize>(normal, easing = Motion.Standard)
-    val fadeFast = tween<Float>(fast)
-    val fadeFastDelayed = tween<Float>(fast, delayMillis = stagger)
-    val fadeNormal = tween<Float>(normal)
-    val fadeNormalDelayed = tween<Float>(normal, delayMillis = stagger)
+    // 统一走 ui/Motion.kt 的 motionTween（自带 LocalMotionScale 归零），不在组件里裸写 tween。
+    val dotsExit = motionTween<IntSize>(Motion.Fast, easing = Motion.Standard)
+    val dotsEnter = motionTween<IntSize>(Motion.Fast, easing = Motion.Standard, delayMs = stagger)
+    val headerExit = motionTween<IntSize>(Motion.Normal, easing = Motion.Standard, delayMs = stagger)
+    val headerEnter = motionTween<IntSize>(Motion.Normal, easing = Motion.Standard)
+    val fadeFast = motionTween<Float>(Motion.Fast)
+    val fadeFastDelayed = motionTween<Float>(Motion.Fast, delayMs = stagger)
+    val fadeNormal = motionTween<Float>(Motion.Normal)
+    val fadeNormalDelayed = motionTween<Float>(Motion.Normal, delayMs = stagger)
 
     Column(modifier = modifier) {
         AnimatedVisibility(
@@ -80,6 +78,7 @@ public fun rememberTopBarCollapsed(offsetPx: () -> Int?): Boolean {
     LaunchedEffect(threshold) {
         snapshotFlow { currentOffsetPx() }
             .filterNotNull()
+            .distinctUntilChanged()
             .collect { offset ->
                 if (offset > threshold) collapsed = true
                 else if (offset <= 0) collapsed = false

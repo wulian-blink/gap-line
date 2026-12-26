@@ -6,12 +6,18 @@ import java.time.temporal.ChronoUnit
 /** 趋势与督促用的统计。 */
 public object Stats {
 
-    /** 趋势图上的一个点。 */
+    /** 趋势图上的一个点（只有六科完整的记录才产生）。 */
     public data class TrendPoint(
+        /** 对应的记录 id，便于点击数据点定位记录。 */
+        public val sheetId: String,
         public val date: LocalDate,
         public val total: Int,
-        public val gapToTarget: Int?,
+        /** 当时这条总分对应的目标线门槛分（封顶时为 null），用于画随时间推进的目标参考线。 */
+        public val targetTotal: Int?,
+        /** 当时目标线 label（封顶时为 null）。 */
         public val targetLabel: String?,
+        /** 当时总分差（targetTotal − total，封顶为 null）。 */
+        public val gapToTarget: Int?,
     )
 
     /** 单科趋势上的一个点。未完整记录也可以有单科点。 */
@@ -47,9 +53,7 @@ public object Stats {
 
     /**
      * 连续记录天数：从今天（或昨天，若今天还没记）往前数连续的记录日。
-     *
-     * 任意一条有分数的记录都算：未完整记录现在是主动记的单科/小测，空草稿不会落库，
-     * 所以不会再出现“点进去看一眼就退出也续上”的问题。
+     * 任意一条有分数的已保存记录都算（决定 #10）。
      */
     public fun streakDays(sheets: List<ScoreSheet>, today: LocalDate): Int {
         val days = sheets.filter { it.hasAnyScore }.map { it.date }.toSortedSet()
@@ -64,19 +68,22 @@ public object Stats {
         return count
     }
 
-    /** 按时间升序生成趋势序列。半条记录不进趋势（分数不全，画上去是假数据）。 */
+    /** 按时间升序生成总分趋势序列；只含六科完整记录。 */
     public fun trend(
         sheets: List<ScoreSheet>,
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): List<TrendPoint> = SheetOrder.sorted(sheets.filter { it.isComplete }).map { sheet ->
         val total = sheet.total(basis)
-        val target = ScoreEngine.pickTargetLine(lines, total)
+        val target = ScoreEngine.pickTargetLine(lines, total, basis)
+        val targetTotal = target?.basisTotal(basis)
         TrendPoint(
+            sheetId = sheet.id,
             date = sheet.date,
             total = total,
-            gapToTarget = target?.let { it.total - total },
+            targetTotal = targetTotal,
             targetLabel = target?.label,
+            gapToTarget = targetTotal?.let { it - total },
         )
     }
 
@@ -94,7 +101,6 @@ public object Stats {
 
     /**
      * 单科趋势。默认包含小测（未完整记录）；[completeOnly] 为 true 时只看完整考试。
-     * 完整记录即使该口径下没有独立赋分，也按 [SubjectScore.value] 的既有回退规则取分。
      */
     public fun subjectTrend(
         sheets: List<ScoreSheet>,
@@ -106,11 +112,11 @@ public object Stats {
         .sortedWith(SheetOrder.comparator)
         .mapNotNull { sheet ->
             val score = sheet.scoreOf(subject) ?: return@mapNotNull null
-            if (!score.hasValue(basis)) return@mapNotNull null
+            val value = score.valueOrNull(basis) ?: return@mapNotNull null
             SubjectPoint(
                 sheetId = sheet.id,
                 date = sheet.date,
-                value = score.value(basis),
+                value = value,
                 rank = score.rank,
                 complete = sheet.isComplete,
             )

@@ -105,13 +105,11 @@ public object CoreSpec {
         lines.forEach { line ->
             val sum = Subject.ORDER.sumOf { line.targetOf(it, ScoreBasis.ASSIGNED) ?: 0 }
             expectEq("${line.total}档六科目标之和", line.total, sum)
-            val rawSum = Subject.ORDER.sumOf { line.targetOf(it, ScoreBasis.RAW) ?: 0 }
-            // 旧口径：语数英物有原始分目标，化/地没有 -> 只校验前四科
-            val four = listOf(Subject.CHINESE, Subject.MATH, Subject.ENGLISH, Subject.PHYSICS)
-                .sumOf { line.targetOf(it, ScoreBasis.RAW) ?: 0 }
-            expect("${line.total}档原始分目标仅覆盖原始分科目", rawSum == four) {
-                "rawSum=$rawSum four=$four"
-            }
+            val rawSum = line.targetSum(ScoreBasis.RAW)
+            // 原始分口径下六科都有目标（化/地由赋分反推估算），且目标和严格单调
+            expect("${line.total}档原始分口径六科目标齐全", line.hasAllTargets(ScoreBasis.RAW))
+            expectEq("${line.total}档 basisTotal(RAW)=targetSum(RAW)", rawSum, line.basisTotal(ScoreBasis.RAW))
+            expect("${line.total}档原始分门槛低于赋分门槛", rawSum <= line.total) { "rawSum=$rawSum total=${line.total}" }
             expect("${line.total}档化地赋分目标存在", line.targetOf(Subject.CHEMISTRY, ScoreBasis.ASSIGNED) != null)
         }
     }
@@ -156,16 +154,47 @@ public object CoreSpec {
         expectEq("封顶已跨720", 720, capped.achievedLine?.total)
     }
 
-    // ---------- 6. 原始分口径 ----------
+    // ---------- 6. 原始分口径（门槛 = 各科原始分目标之和，化/地缺 raw 时按赋分反推） ----------
     private fun rawBasis() {
-        val sheet = DefaultScoreLines.sampleSheet()
-        val a = ScoreEngine.assess(sheet, DefaultScoreLines.ALL, ScoreBasis.RAW)
+        val sheet = DefaultScoreLines.sampleSheet() // 原始分 467，赋分 501
+        val lines = DefaultScoreLines.ALL
+        val a = ScoreEngine.assess(sheet, lines, ScoreBasis.RAW)
         expectEq("原始分总分", 467, a.actualTotal)
-        expectEq("原始分目标线", 480, a.targetLine?.total)
+        // 480 档原始分目标和 = 94+84+84+67+rawFor(76=63)+rawFor(75=61) = 453 <= 467，进阶到 500 档（目标和 475）
+        expectEq("原始分目标线档位 label", "本科压线", a.targetLine?.label)
+        expectEq("原始分目标门槛分(赋分标定的500档=475)", 475, a.targetTotal)
+        expectEq("原始分总分差=475-467", 8, a.totalDelta)
         val bySubject = a.subjects.associateBy { it.subject }
         expectEq("原始分口径语文有目标", true, bySubject[Subject.CHINESE]?.hasTarget)
-        expectEq("原始分口径化学无目标", false, bySubject[Subject.CHEMISTRY]?.hasTarget)
-        expectEq("原始分口径地理无目标", null, bySubject[Subject.GEOGRAPHY]?.delta)
+        expectEq("原始分口径化学有反推目标", true, bySubject[Subject.CHEMISTRY]?.hasTarget)
+        expectEq("原始分口径化学目标=66", 66, bySubject[Subject.CHEMISTRY]?.target)
+        expectEq("原始分口径化学差=66-62=4", 4, bySubject[Subject.CHEMISTRY]?.delta)
+        expectEq("原始分口径地理差=63-58=5", 5, bySubject[Subject.GEOGRAPHY]?.delta)
+        // 核心不变量：有目标时 总分差 == 六科 delta 之和
+        expectEq(
+            "原始分总分差等于六科差之和",
+            a.totalDelta,
+            a.subjects.sumOf { it.delta ?: 0 },
+        )
+        // 赋分口径同样满足 总分差 == 六科差之和
+        val assigned = ScoreEngine.assess(sheet, lines, ScoreBasis.ASSIGNED)
+        expectEq("赋分总分差等于六科差之和", assigned.totalDelta, assigned.subjects.sumOf { it.delta ?: 0 })
+        // 显式填了化/地原始分目标时不反推
+        val explicitRaw = lines.map { line ->
+            if (line.total != 500) line else line.copy(
+                targets = line.targets + (Subject.CHEMISTRY to SubjectTarget(assigned = 78, raw = 80)),
+            )
+        }
+        expectEq(
+            "显式原始分目标优先于反推",
+            80,
+            ScoreEngine.assess(sheet, explicitRaw, ScoreBasis.RAW)
+                .subjects.first { it.subject == Subject.CHEMISTRY }.target,
+        )
+        // 只填了总分的自定义线：basisTotal 退回 total，六科无目标不影响总分门槛
+        val custom = listOf(ScoreLine("bare", "纯总分线", 520))
+        expectEq("纯总分线仍可选中", 520, ScoreEngine.pickTargetLine(custom, 500, ScoreBasis.ASSIGNED)?.basisTotal(ScoreBasis.ASSIGNED))
+        expectEq("纯总分线原始分门槛退回 total", 520, ScoreEngine.pickTargetLine(custom, 500, ScoreBasis.RAW)?.basisTotal(ScoreBasis.RAW))
     }
 
     // ---------- 7. 趋势与督促 ----------
@@ -190,6 +219,8 @@ public object CoreSpec {
         expectEq("趋势点数", 3, trend.size)
         // c: 98+92+94+68=352, +78+76=506；b: 95+88+90+65=338, +75+72=485
         expectEq("趋势末点", 506, trend.last().total)
+        expectEq("趋势逐点目标线非空", true, trend.all { it.targetTotal != null })
+        expectEq("趋势逐点差距一致", trend.last().gapToTarget, trend.last().targetTotal!! - trend.last().total)
         expectEq("最近提升", 21, Stats.recentImprovement(sheets))
     }
 
@@ -210,7 +241,7 @@ public object CoreSpec {
         expectEq("完整-完成", true, DefaultScoreLines.sampleSheet().isComplete)
         expectEq("完整-已填 6 科", 6, DefaultScoreLines.sampleSheet().filledCount)
         expectEq("半条-只有赋分取赋分", 87, half.scoreOf(Subject.CHEMISTRY)?.value(ScoreBasis.ASSIGNED))
-        expectEq("半条-只有赋分卷面按 0", 0, half.scoreOf(Subject.CHEMISTRY)?.value(ScoreBasis.RAW))
+        expectEq("半条-只有赋分卷面 valueOrNull 为 null", null, half.scoreOf(Subject.CHEMISTRY)?.valueOrNull(ScoreBasis.RAW))
         expectEq("半条-卷面口径无值", false, half.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.RAW))
         expectEq("半条-赋分口径有值", true, half.scoreOf(Subject.CHEMISTRY)?.hasValue(ScoreBasis.ASSIGNED))
         expectEq("半条-算不出赋分虚高", null, half.assignedInflation(Subject.CHEMISTRY))
@@ -474,6 +505,14 @@ public object CoreSpec {
         }
         expectEq("总分排名 0 被拒绝", true, threw)
 
+        // 域层兼容旧数据 0..100，录入层限制官方 30..100（滚轮会对 <30 的旧值补档）
+        expectEq("旧数据赋分 20 可无损读取", 20, SubjectScore(Subject.CHEMISTRY, 10, 20).assigned)
+        expectEq("赋分下限常量 30", 30, AssignScore.MIN_ASSIGNED)
+        expectEq("赋分 >100 被拒绝", true, runCatching { SubjectScore(Subject.CHEMISTRY, 70, 101) }.isFailure)
+        expectEq("空 id 被拒绝", true, runCatching {
+            ScoreSheet("  ", LocalDate.of(2027, 1, 1), mapOf(Subject.CHINESE to SubjectScore(Subject.CHINESE, 100)))
+        }.isFailure)
+
         val ranked = ScoreSheet.of(
             id = "ranked",
             date = LocalDate.of(2027, 1, 2),
@@ -554,6 +593,19 @@ public object CoreSpec {
             threw = true
         }
         expectEq("未完整记录不做总分评估", true, threw)
+
+        // 目标分摊：新建/改总分时各科之和必须精确等于目标总分（含极端 1 / 750 与上界场景）
+        DefaultScoreLines.ALL.forEach { template ->
+            listOf(1, 200, 440, 560, 650, 720, 750).forEach { wantTotal ->
+                val allocated = TargetAllocator.allocateForTotal(template, wantTotal)
+                val sum = Subject.ORDER.sumOf { allocated[it]?.assigned ?: allocated[it]?.raw ?: 0 }
+                expectEq("${template.total}->${wantTotal} 分摊和精确等于总分", wantTotal, sum)
+                Subject.ORDER.forEach { subject ->
+                    val v = allocated[subject]!!.let { it.assigned ?: it.raw ?: 0 }
+                    expect("${subject.label} 分摊在满分内", v in 0..subject.fullScore) { "$subject=$v" }
+                }
+            }
+        }
 
         // 自定义分数线：用户新建一条 610
         val custom = DefaultScoreLines.ALL + ScoreLine("custom-610", "我的目标", 610)

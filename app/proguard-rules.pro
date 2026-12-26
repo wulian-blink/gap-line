@@ -7,3 +7,10 @@
 -keepclasseswithmembers class com.gaokao.score.app.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+-keepclassmembers class com.gaokao.score.app.ui.entry.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.gaokao.score.app.ui.entry.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

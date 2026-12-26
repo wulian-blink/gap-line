@@ -1,7 +1,6 @@
 package com.gaokao.score.app.data
 
 import com.gaokao.score.core.Assessment
-import com.gaokao.score.core.ExamCalendar
 import com.gaokao.score.core.Insights
 import com.gaokao.score.core.ScoreBasis
 import com.gaokao.score.core.ScoreEngine
@@ -58,10 +57,8 @@ public object ScoreService {
         val partial = sheets.filterNot { it.isComplete }.asReversed()
         val latest = complete.lastOrNull()
         val assessment = latest?.let { ScoreEngine.assess(it, lines, basis) }
-        // examDate 为空 = 自动取下一个 6 月 7 日；存了无效字符串也退回自动。
-        val examDate = data.settings.examDate
-            ?.let { raw -> runCatching { LocalDate.parse(raw) }.getOrNull() }
-            ?: ExamCalendar.nextExamDate(today)
+        // examDateAuto 为 true（或旧数据未填日期）时自动取下一个 6 月 7 日；显式日期原样使用。
+        val examDate = data.settings.resolvedExamDate(today)
         return Snapshot(
             data = data,
             lines = lines,
@@ -80,7 +77,7 @@ public object ScoreService {
                 Stats.subjectSummary(sheets, subject, basis, completeOnly = true)
             },
             insight = Insights.build(sheets, lines, basis),
-            ladder = latest?.let { ScoreEngine.ladder(lines, it.total(basis)) },
+            ladder = latest?.let { ScoreEngine.ladder(lines, it.total(basis), basis) },
             streak = Stats.streakDays(sheets, today),
             examDate = examDate,
             daysLeft = Stats.daysUntil(today, examDate),

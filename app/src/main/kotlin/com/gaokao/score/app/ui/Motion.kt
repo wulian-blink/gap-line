@@ -1,6 +1,6 @@
 package com.gaokao.score.app.ui
 
-import android.provider.Settings
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
@@ -8,124 +8,104 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 
 /**
- * 全局动效参数。
+ * 全局动效参数的唯一来源。
  *
- * 为什么集中放在一处：动效好不好看，一半取决于"时长一致、缓动一致"。
- * 各处写死 tween(300) 这类魔法数字，最后一定有的地方拖沓、有的地方生硬。
- *
- * 优先用 [spatial] / [effects] 拿规范里的动画：M3 Expressive 把动效分成两类——
- * - spatial（位移、缩放、尺寸变化）：弹簧，允许轻微过冲，负责"东西从哪来、到哪去"；
- * - effects（颜色、透明度、亮度）：短 tween，不许过冲，负责"状态变了"。
- * 这两类各三档（fast/default/slow），由 MaterialTheme.motionScheme 提供，
- * 是 Google 调好的参数，比自己写 cubic-bezier 更稳。
- *
- * 下面保留的 tween 时长与弹簧是兜底：SizeTransform、animateScrollBy 这类
- * 需要具体毫秒数或特定手感的场景仍然用它们。
+ * 规则（AGENTS.md 第 6 条）：
+ * - 位移 / 尺寸 / 缩放优先用 [spatial]（弹簧，允许过冲）；
+ * - 颜色 / 透明度优先用 [effects]（短 tween，不过冲）；
+ * - 只有必须给具体时长或位移方向的 API（`SizeTransform`、`expandVertically` / `shrinkVertically` 的像素展开、
+ *   `slideInVertically`、错峰延迟 `delayMillis`、`Animatable` 生长动画）才用 [Motion.tween] / [motionTween]，
+ *   毫秒数只从 [Motion.Fast]/[Motion.Normal]/[Motion.Slow]/[Motion.Slower] 里取，页面不写魔法毫秒。
  */
 public object Motion {
-    // ---------- 时长档（tween 兜底用） ----------
-    // 档位与 PiliPlus 的实际分布对齐：100/120/150/200/300/400/500 七档里，
-    // 真正需要的是 120（小反馈）/200（默认）/320（看得清）/500（导航条、顶底栏）。
-
-    /** 小范围反馈：淡出、颜色切换。 */
     public const val Fast: Int = 120
-
-    /** 默认：页面切换、卡片进出。 */
     public const val Normal: Int = 200
-
-    /** 需要"看清楚"的变化：进度条、总分滚动、折线绘制。 */
     public const val Slow: Int = 320
-
-    /** 大面积移动（导航条滑出、整屏推入）：M3 里这一档是 500ms。 */
     public const val Slower: Int = 500
 
-    // ---------- 缓动（tween 兜底用） ----------
-
-    /** 减速曲线：起步快、收尾稳，适合"进入"类动画（= M3 emphasized-decelerate）。 */
     public val Decelerate: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-
-    /** 标准曲线：M3 的 emphasized 曲线，适合位移（0.2, 0, 0, 1）。 */
     public val Standard: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-
-    /** 加速曲线：适合"退出"类动画，收尾快，让人感觉不拖。 */
     public val Accelerate: Easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-    // ---------- 弹簧参数 ----------
-    // 录入页的卡片换页、滚轮跟随、点栏展开都是"跟手 + 停稳"的动画，tween 做不出质感，
-    // 统一用 spring。damping 越小越弹，stiffness 越大回得越快；这里的四组是按
-    // "看得见回弹但不腻"调的初值，手感不对改这里，别在页面里写 spring(0.7f, 300f)。
-
-    /** 卡片停页：松手后轻微回弹到正中，交代"到位了"。 */
+    /** 卡片停页弹簧。 */
     public val PageSettle: SpringSpec<Float> = spring(dampingRatio = 0.82f, stiffness = 520f)
-
-    /** 滚轮被另一个滚轮带动时的追赶：稍软，能看出来"数字自己在滑"。 */
+    /** 滚轮被另一滚轮带动时的追赶弹簧。 */
     public val WheelChase: SpringSpec<Float> = spring(dampingRatio = 0.9f, stiffness = 380f)
-
-    /** 点栏长按展开 / 松手收缩。 */
+    /** 点栏长按展开 / 松手收缩弹簧。 */
     public val ScrubExpand: SpringSpec<Float> = spring(dampingRatio = 0.78f, stiffness = 420f)
-
-    /** 单个点被选中时的弹跳：阻尼低一点，才有一点点"咔"的手感。 */
+    /** 单个点选中弹跳弹簧。 */
     public val DotPop: SpringSpec<Float> = spring(dampingRatio = 0.55f, stiffness = 700f)
 
-    /** 顶部整块收起/展开的错峰：点栏先走、头部晚这么多；展开反过来（头部先出）。 */
+    /** 顶部整块收起/展开的错峰毫秒。 */
     public const val CollapseStagger: Int = 90
-
-    /** 抖动提醒（缺卡）的幅度与单次时长。 */
+    /** 缺卡抖动提醒：总周期与幅度。 */
     public const val ShakeAmplitude: Float = 10f
     public const val ShakeStep: Int = 60
 
-    /**
-     * 按系统设置缩放时长。
-     *
-     * Android 的"移除动画"（ANIMATOR_DURATION_SCALE=0）对 Compose 动画不生效，
-     * 如果不自己处理，关掉动画的用户依然会看到满屏位移。scale<=0 时直接返回 0，
-     * tween(0) 会立刻结束，等价于"瞬切"。
-     */
-    public fun scaled(baseMs: Int, scale: Float): Int = if (scale <= 0f) 0 else baseMs
+    public fun scaled(baseMs: Int, scale: Float): Int =
+        if (scale <= 0f) 0 else (baseMs * scale).toInt().coerceAtLeast(0)
+
+    /** 非 Composable 场景不通用；Composable 中请优先用 [motionTween]。 */
+    public fun <T> tweenSpec(
+        baseMs: Int,
+        easing: Easing = Standard,
+        delayMillis: Int = 0,
+        scale: Float = 1f,
+    ): FiniteAnimationSpec<T> = tween(
+        durationMillis = scaled(baseMs, scale),
+        delayMillis = if (scale <= 0f) 0 else scaled(delayMillis, scale),
+        easing = easing,
+    )
 }
 
-/** 动效的三档快慢，对应 MotionScheme 的 fast/default/slow。 */
 public enum class MotionTier { Fast, Default, Slow }
 
-/** 动效的两类：位移类（弹簧、可过冲）与状态类（短 tween、不过冲）。 */
 public enum class MotionKind { Spatial, Effects }
 
 /** 当前系统的动画缩放（1 = 正常，0 = 用户关闭了动画）。由 GaokaoTheme 提供。 */
 public val LocalMotionScale = staticCompositionLocalOf<Float> { 1f }
 
-/** 读一次系统动画缩放；不需要每帧读，进程内不变。 */
+/**
+ * 实时读取系统“动画时长缩放”（`ValueAnimator.areAnimatorsEnabled()`，API 26+）。
+ * 以前只 `remember(context)` 读一次 `Settings.Global`，用户在系统设置里开关“移除动画”后必须杀进程才生效。
+ * 这里在每次回到前台（ON_RESUME）时重新读取，跟随系统即时变化。
+ */
 @Composable
 internal fun rememberSystemMotionScale(): Float {
-    val context = LocalContext.current
-    return remember(context) {
-        val value = runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
-        if (value <= 0f) 0f else 1f
+    var scale by remember { mutableFloatStateOf(readSystemMotionScale()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scale = readSystemMotionScale()
     }
+    return scale
 }
 
-/** 按当前系统设置缩放一段时长（在 @Composable 里用）。 */
+private fun readSystemMotionScale(): Float = runCatching {
+    if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
+}.getOrDefault(1f)
+
 @Composable
 public fun motionDuration(baseMs: Int): Int = Motion.scaled(baseMs, LocalMotionScale.current)
 
-/**
- * 取一条 M3 Expressive 动画规范。
- *
- * 用法：animateFloatAsState(target, animationSpec = spatial<Float>())。
- * 关掉系统动画时返回 snap，直接瞬变。
- */
+/** 需要具体毫秒/延迟/位移方向的 tween 规范统一入口（自带 LocalMotionScale 归零与 Fast/Default 曲线）。 */
+@Composable
+public fun <T> motionTween(
+    baseMs: Int,
+    easing: Easing = Motion.Standard,
+    delayMs: Int = 0,
+): FiniteAnimationSpec<T> = Motion.tweenSpec(baseMs, easing, delayMs, LocalMotionScale.current)
+
 @Composable
 public fun <T> motionSpec(
     kind: MotionKind,
@@ -157,10 +137,7 @@ public fun <T> spatial(tier: MotionTier = MotionTier.Default): FiniteAnimationSp
 public fun <T> effects(tier: MotionTier = MotionTier.Default): FiniteAnimationSpec<T> =
     motionSpec(MotionKind.Effects, tier)
 
-/**
- * 按系统"移除动画"设置挑弹簧：关掉动画的用户直接瞬变，不给他看位移。
- * 用法：val spec = motionSpring(Motion.PageSettle)。
- */
+/** 按系统"移除动画"设置挑弹簧：关掉动画的用户直接瞬变。 */
 @Composable
 public fun <T> motionSpring(spec: SpringSpec<T>): AnimationSpec<T> =
     if (LocalMotionScale.current <= 0f) snap() else spec

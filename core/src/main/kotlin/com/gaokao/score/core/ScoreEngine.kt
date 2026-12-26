@@ -3,10 +3,11 @@ package com.gaokao.score.core
 /**
  * 核心规则：目标线选择 + 分科差距 + 色阶。
  *
- * 规则来源（见 docs/requirements.md）：
- * - 目标线 = 严格高于当前总分的最低一档；已超过最高档时封顶。
- * - 色阶按"差距占该科满分"的百分比：<=3% 浅，3%~8% 中，>8% 深。
- * - 低于目标为差距，高于目标为超出。
+ * 规则来源（见 docs/requirements.md 决定 #3/#4/#10）：
+ * - 目标线 = 严格高于当前总分的最低一档（按当前口径的门槛分 [ScoreLine.basisTotal] 比较）；
+ *   已达到或超过最高档时封顶。
+ * - 色阶按"差距占该科满分"的百分比：<=3% 浅，<=8% 中，>8% 深；0 分为持平。
+ * - 差值 `delta` 统一约定为 **目标 − 实际**：正数 = 还差（GAP，红），负数 = 超出（EXCEED，绿）。
  */
 public object ScoreEngine {
 
@@ -16,16 +17,23 @@ public object ScoreEngine {
     /** 中/深边界（百分比，含）。 */
     public const val DEEP_PERCENT: Int = 8
 
-    /**
-     * 选目标线：严格高于 [total] 的最低一档。
-     * @return 目标线；若 [total] 已达到或超过最高档，返回 null（封顶）。
-     */
-    public fun pickTargetLine(lines: List<ScoreLine>, total: Int): ScoreLine? =
-        lines.filter { it.total > total }.minByOrNull { it.total }
+    /** 选目标线：指定口径下 [ScoreLine.basisTotal] 严格大于 [total] 的最低一档。 */
+    public fun pickTargetLine(
+        lines: List<ScoreLine>,
+        total: Int,
+        basis: ScoreBasis = ScoreBasis.ASSIGNED,
+    ): ScoreLine? = lines
+        .filter { it.basisTotal(basis) > total }
+        .minByOrNull { it.basisTotal(basis) }
 
-    /** 超出目标、需要提示"已封顶"的线（等于当前所跨过的最高一档）。 */
-    public fun highestAchievedLine(lines: List<ScoreLine>, total: Int): ScoreLine? =
-        lines.filter { it.total <= total }.maxByOrNull { it.total }
+    /** 已达到或跨过的最高一档（[ScoreLine.basisTotal] <= [total] 的最高者）。 */
+    public fun highestAchievedLine(
+        lines: List<ScoreLine>,
+        total: Int,
+        basis: ScoreBasis = ScoreBasis.ASSIGNED,
+    ): ScoreLine? = lines
+        .filter { it.basisTotal(basis) <= total }
+        .maxByOrNull { it.basisTotal(basis) }
 
     /** 目标阶梯：已跨过的最高档、当前目标档、再下一档。 */
     public data class TargetLadder(
@@ -34,18 +42,21 @@ public object ScoreEngine {
         public val next: ScoreLine?,
     )
 
-    public fun ladder(lines: List<ScoreLine>, total: Int): TargetLadder {
-        val achieved = highestAchievedLine(lines, total)
-        val target = pickTargetLine(lines, total)
+    public fun ladder(
+        lines: List<ScoreLine>,
+        total: Int,
+        basis: ScoreBasis = ScoreBasis.ASSIGNED,
+    ): TargetLadder {
+        val achieved = highestAchievedLine(lines, total, basis)
+        val target = pickTargetLine(lines, total, basis)
         val next = target?.let { current ->
-            lines.filter { it.total > current.total }.minByOrNull { it.total }
+            lines.filter { it.basisTotal(basis) > current.basisTotal(basis) }
+                .minByOrNull { it.basisTotal(basis) }
         }
         return TargetLadder(achieved = achieved, target = target, next = next)
     }
 
-    /**
-     * 由差值（目标 - 实际）算色阶深浅。用整数比较，避免浮点误差。
-     */
+    /** 由差值（目标 − 实际）算色阶深浅。用整数比较，避免浮点误差。 */
     public fun levelOf(delta: Int, fullScore: Int): Level {
         require(fullScore > 0) { "fullScore 必须为正" }
         val abs = kotlin.math.abs(delta)
@@ -57,14 +68,17 @@ public object ScoreEngine {
         }
     }
 
-    /** 由差值算方向。 */
+    /** 由差值（目标 − 实际）算方向。 */
     public fun directionOf(delta: Int): Direction = when {
         delta > 0 -> Direction.GAP
         delta < 0 -> Direction.EXCEED
         else -> Direction.EVEN
     }
 
-    /** 单科对比。该口径下无目标分时 [SubjectComparison.target] 为 null。 */
+    /**
+     * 单科对比。[line] 为 null 或该口径下无目标分时 [SubjectComparison.target] 为 null、
+     * [SubjectComparison.hasTarget] 为 false（调用方不应把无目标当成差距 0 展示）。
+     */
     public fun compareSubject(
         subject: Subject,
         actual: Int,
@@ -95,19 +109,18 @@ public object ScoreEngine {
         )
     }
 
-    /** 整体评估结果。 */
+    /** 整体评估。只接受六科完整的记录（未完整记录没有合法总分）。 */
     public fun assess(
         sheet: ScoreSheet,
         lines: List<ScoreLine>,
         basis: ScoreBasis = ScoreBasis.ASSIGNED,
     ): Assessment {
-        // 未完整记录没有总分（见 ScoreSheet.totalOrNull）。这里直接拒绝，
-        // 避免调用方把半条记录按 0 分补齐后算出一个假的目标线和总分差。
         require(sheet.isComplete) { "未完整记录不能做总分评估" }
         val actualTotal = sheet.total(basis)
-        val target = pickTargetLine(lines, actualTotal)
-        val achieved = highestAchievedLine(lines, actualTotal)
-        val totalDelta = target?.let { it.total - actualTotal }
+        val target = pickTargetLine(lines, actualTotal, basis)
+        val achieved = highestAchievedLine(lines, actualTotal, basis)
+        val targetTotal = target?.basisTotal(basis)
+        val totalDelta = targetTotal?.let { it - actualTotal }
         val subjects = Subject.ORDER.map { subject ->
             compareSubject(
                 subject = subject,
@@ -121,6 +134,8 @@ public object ScoreEngine {
             actualTotal = actualTotal,
             targetLine = target,
             achievedLine = achieved,
+            targetTotal = targetTotal,
+            achievedTotal = achieved?.basisTotal(basis),
             totalDelta = totalDelta,
             totalDirection = totalDelta?.let { directionOf(it) } ?: Direction.EXCEED,
             totalLevel = totalDelta?.let { levelOf(it, Subject.TOTAL_FULL_SCORE) } ?: Level.NONE,
@@ -138,6 +153,11 @@ public data class Assessment(
     public val targetLine: ScoreLine?,
     /** 当前已跨过的最高一档。 */
     public val achievedLine: ScoreLine?,
+    /** 目标线在当前口径下的门槛总分（展示用它，不要直接拿 targetLine.total）。 */
+    public val targetTotal: Int?,
+    /** 已跨过最高档在当前口径下的门槛总分。 */
+    public val achievedTotal: Int?,
+    /** 总分差 = targetTotal − actualTotal（>0 还差，<0 超出）。 */
     public val totalDelta: Int?,
     public val totalDirection: Direction,
     public val totalLevel: Level,

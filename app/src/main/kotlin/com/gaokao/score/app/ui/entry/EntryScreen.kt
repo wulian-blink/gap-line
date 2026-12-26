@@ -1,12 +1,6 @@
 package com.gaokao.score.app.ui.entry
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +21,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -58,7 +51,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,11 +67,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.motionTween
 import com.gaokao.score.app.ui.components.PageDots
 import com.gaokao.score.app.ui.components.formatDelta
-import com.gaokao.score.app.ui.motionDuration
 import com.gaokao.score.app.ui.tap
-import com.gaokao.score.app.ui.tick
 import com.gaokao.score.app.ui.theme.gapColor
 import com.gaokao.score.core.AssignScore
 import com.gaokao.score.core.ScoreBasis
@@ -93,7 +84,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** 一天的毫秒数：DatePicker 用"UTC 零点的毫秒"表示某一天。 */
@@ -151,7 +141,7 @@ internal fun EntryScreen(
         derivedStateOf {
             val sheet = draft.toSheet()
             if (sheet != null && sheet.isComplete) {
-                ScoreEngine.pickTargetLine(snapshot.lines, sheet.total(snapshot.basis))
+                ScoreEngine.pickTargetLine(snapshot.lines, sheet.total(snapshot.basis), snapshot.basis)
             } else {
                 snapshot.assessment?.targetLine
             }
@@ -165,7 +155,6 @@ internal fun EntryScreen(
     var rankTarget by remember { mutableStateOf<RankTarget?>(null) }
     var shakeSubject by remember { mutableStateOf<Subject?>(null) }
     var shakeToken by remember { mutableIntStateOf(0) }
-    var previewJob by remember { mutableStateOf<Job?>(null) }
 
     // 从历史打开一条"待补全"的记录：AppRoot 把 token +1，这里滚到第一张缺的卡、抖一下。
     LaunchedEffect(revealToken) {
@@ -286,13 +275,6 @@ internal fun EntryScreen(
                 onJump = { index ->
                     scope.launch { pagerState.animateScrollToPage(index.coerceIn(0, labels.lastIndex)) }
                 },
-                onPreview = { index ->
-                    // 长按拖动时卡片实时跟手：每次都开一个 scrollToPage，旧的取消掉
-                    previewJob?.cancel()
-                    previewJob = scope.launch {
-                        pagerState.scrollToPage(index.coerceIn(0, labels.lastIndex))
-                    }
-                },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
@@ -383,66 +365,43 @@ internal fun EntryScreen(
             }
         }
 
-        // ---------- 自绘数字键盘 ----------
+        // ---------- 数字键盘（模态 Dialog，自带遮罩/返回键/外部点击关闭） ----------
         val target = keypadTarget
-        AnimatedVisibility(
-            visible = target != null,
-            enter = slideInVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
-                fadeIn(animationSpec = tween(motionDuration(Motion.Fast))),
-            exit = slideOutVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
-                fadeOut(animationSpec = tween(motionDuration(Motion.Fast))),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-        ) {
-            if (target != null) {
-                val range = if (target.kind == FieldKind.RAW) {
-                    0..target.subject.fullScore
-                } else {
-                    AssignScore.MIN_ASSIGNED..target.subject.fullScore
-                }
-                NumberPad(
-                    title = target.subject.label + " · " +
-                        if (target.kind == FieldKind.RAW) "卷面分" else "赋分",
-                    subtitle = "可填 ${range.first}–${range.last}，留空表示不填",
-                    range = range,
-                    initial = draft.values[target],
-                    onConfirm = { value ->
-                        draft.activate(target.subject, target.kind)
-                        draft.setValue(target, value)
-                        keypadTarget = null
-                    },
-                    onDismiss = { keypadTarget = null },
-                )
-            }
+        if (target != null) {
+            val defaultMin = if (target.kind == FieldKind.RAW) 0 else AssignScore.MIN_ASSIGNED
+            val currentValue = draft.values[target]
+            val lo = minOf(defaultMin, currentValue ?: defaultMin).coerceAtLeast(0)
+            val hi = target.subject.fullScore.coerceAtLeast(currentValue ?: 0)
+            val range = lo..hi
+            NumberPad(
+                title = target.subject.label + " · " +
+                    if (target.kind == FieldKind.RAW) "卷面分" else "赋分",
+                subtitle = "可填 ${range.first}–${range.last}，留空表示不填",
+                range = range,
+                initial = currentValue,
+                onConfirm = { value ->
+                    draft.activate(target.subject, target.kind)
+                    draft.setValue(target, value)
+                    keypadTarget = null
+                },
+                onDismiss = { keypadTarget = null },
+            )
         }
 
-        // ---------- 排名数字键盘 ----------
         val rank = rankTarget
-        AnimatedVisibility(
-            visible = rank != null,
-            enter = slideInVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
-                fadeIn(animationSpec = tween(motionDuration(Motion.Fast))),
-            exit = slideOutVertically(animationSpec = tween(motionDuration(Motion.Normal))) { it } +
-                fadeOut(animationSpec = tween(motionDuration(Motion.Fast))),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-        ) {
-            if (rank != null) {
-                val subject = rank.subject
-                NumberPad(
-                    title = if (subject == null) "总分排名" else "${subject.label} · 排名",
-                    subtitle = "填 1–99999，留空表示不填；不记总人数",
-                    range = 1..99999,
-                    initial = if (subject == null) draft.totalRank else draft.rankOf(subject),
-                    onConfirm = { value ->
-                        if (subject == null) draft.updateTotalRank(value) else draft.setRank(subject, value)
-                        rankTarget = null
-                    },
-                    onDismiss = { rankTarget = null },
-                )
-            }
+        if (rank != null) {
+            val subject = rank.subject
+            NumberPad(
+                title = if (subject == null) "总分排名" else "${subject.label} · 排名",
+                subtitle = "填 1–99999，留空表示不填；不记总人数",
+                range = 1..99999,
+                initial = if (subject == null) draft.totalRank else draft.rankOf(subject),
+                onConfirm = { value ->
+                    if (subject == null) draft.updateTotalRank(value) else draft.setRank(subject, value)
+                    rankTarget = null
+                },
+                onDismiss = { rankTarget = null },
+            )
         }
     }
 }
@@ -469,20 +428,21 @@ private fun SubjectCard(
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     // 档位表是纯数据但很长（卷面 0..150 + 赋分 30..100），没必要每次重组都重建一遍
     val rawSlotList = remember(subject.fullScore) { rawSlots(subject.fullScore) }
-    val assignedSlotList = remember(subject.fullScore) { assignedSlots(subject.fullScore) }
     // 联动是**按科**的：这一科关掉不影响别的科目
     val linked = draft.isLinked(subject) && subject.hasAssigned
     val activeKind = draft.activeKind(subject)
     val raw = draft.rawOf(subject)
     val assigned = draft.assignedOf(subject)
+    val assignedSlotList = remember(subject.fullScore, assigned) { assignedSlotsWithCurrent(subject.fullScore, assigned) }
     val amplitude = with(density) { Motion.ShakeAmplitude.dp.toPx() }
 
     // 缺卡提醒的左右抖：Animatable 0..1 当进度，位移在 offset 里现算（不参与重组）
     val shake = remember { Animatable(1f) }
+    val shakeSpec = motionTween<Float>(Motion.ShakeStep * 6)
     LaunchedEffect(shakeToken) {
         if (shakeToken > 0 && shakeSubject == subject) {
             shake.snapTo(0f)
-            shake.animateTo(1f, tween(Motion.ShakeStep * 6))
+            shake.animateTo(1f, shakeSpec)
         }
     }
 
@@ -761,7 +721,8 @@ private fun TotalRankPage(
     val sheet = draft.toSheet()
     val total = sheet?.total(snapshot.basis) ?: 0
     val target = targetLine
-    val delta = target?.let { it.total - total }
+    val targetTotal = target?.basisTotal(snapshot.basis)
+    val delta = targetTotal?.let { it - total }
     Card(
         modifier = Modifier.fillMaxSize(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -791,7 +752,7 @@ private fun TotalRankPage(
             )
             if (target != null) {
                 Text(
-                    text = "目标：${target.total} 分 · ${target.label}",
+                    text = "目标：${targetTotal ?: target.total} 分 · ${target.label}",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
