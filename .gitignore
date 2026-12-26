@@ -24,6 +24,10 @@ local.properties
 # Node（工具脚本）
 node_modules/
 
+# Python（工具脚本）
+__pycache__/
+*.pyc
+
 # 构建产物
 dist/
 

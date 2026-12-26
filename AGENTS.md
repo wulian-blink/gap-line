@@ -7,7 +7,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 内置数据是广东物理类 750 分制 15 档（720→440 每 20 分），用户可改可增可删。
 
 ## 动手前必须知道
-1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ 单测源码类型检查 + core/entry/data 离线断言）。不要直接调 `typecheck.sh`：`run.sh` 用 flock 串行化，两个会话同时跑会互相删缓存导致假失败。依赖版本统一由 `tools/typecheck/resolve_versions.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
+1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ 单测源码类型检查 + core/entry/data 离线断言）。`run.sh` 支持 `--only entry,data` 分阶段（自动补依赖阶段）、`--force` 忽略缓存、内容哈希命中时跳过重复编译；stdout 被管道/工具捕获时逐行输出 NDJSON，退出码 0 通过 / 1 参数 / 2 环境网络 / 3 检查失败。`typecheck.sh`、`entrycheck/check.sh`、`datacheck/check.sh` 只是它的兼容别名。它用 flock 串行化，两个会话同时跑不会互相删缓存导致假失败。依赖版本统一由 `tools/typecheck/resolve_versions.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
 2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
