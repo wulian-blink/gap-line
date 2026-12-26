@@ -12,7 +12,7 @@ import java.util.zip.ZipOutputStream
 /**
  * 数据层离线断言：迁移、导入 zip、严格校验、本地解码零静默丢失、ScoreService 口径与排序。
  *
- * JUnit 包装见 DataSpecTest；离线入口见 tools/datacheck（纯 JVM 跑真 zip，不碰 Android API）。
+ * JUnit 包装见 DataSpecTest；离线入口见 `tools/check.py --only data`（纯 JVM 跑真 zip，不碰 Android API）。
  */
 public object DataSpec {
 

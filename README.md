@@ -19,7 +19,7 @@
 ## 验证
 
 ```bash
-tools/typecheck/run.sh   # 手机/无 SDK 一键全检（flock 串行化）：
+tools/check.py           # 手机/无 SDK 一键全检（flock 串行化）：
                         # 1) 资源/AndroidManifest/R 桩一致性自检
                         # 2) core 规则引擎断言
                         # 3) 全量 app Kotlin/Compose 类型检查（0 error / 0 warning 强制）
@@ -27,11 +27,13 @@ tools/typecheck/run.sh   # 手机/无 SDK 一键全检（flock 串行化）：
                         # 5) 录入状态机与 DraftCoordinator 并发断言
                         # 6) 数据迁移/校验/真 zip 导入导出断言
 
-tools/typecheck/run.sh --only entry,data   # 只跑指定阶段（自动补 deps/core 等依赖阶段）
-tools/typecheck/run.sh --only app --force  # 忽略内容哈希缓存强制重编
-tools/typecheck/run.sh --list              # 列出阶段与依赖
-tools/typecheck/run.sh --format text       # 强制人类可读输出（默认 stdout 非终端即 NDJSON）
+tools/check.py --only entry,data   # 只跑指定阶段（自动补 deps/core 等依赖阶段）
+tools/check.py --only app --force  # 忽略内容哈希缓存强制重编
+tools/check.py --list              # 列出阶段与依赖
+tools/check.py --format text       # 强制人类可读输出（默认 stdout 非终端即 NDJSON）
 ```
+
+`tools/` 只有两个文件：`check.py`（全部检查逻辑）和 `R.kt`（资源 id 桩）。
 
 退出码：`0` 全部通过、`1` 参数错误、`2` 环境/网络/依赖错误、`3` 检查不通过（编译错误 / Kotlin
 warning / 断言失败）。编译产物按源文件内容哈希缓存，未改动的阶段不再重复编译；失败时 NDJSON 的

@@ -7,7 +7,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 内置数据是广东物理类 750 分制 15 档（720→440 每 20 分），用户可改可增可删。
 
 ## 动手前必须知道
-1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/typecheck/run.sh` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ 单测源码类型检查 + core/entry/data 离线断言）。`run.sh` 支持 `--only entry,data` 分阶段（自动补依赖阶段）、`--force` 忽略缓存、内容哈希命中时跳过重复编译；stdout 被管道/工具捕获时逐行输出 NDJSON，退出码 0 通过 / 1 参数 / 2 环境网络 / 3 检查失败。`typecheck.sh`、`entrycheck/check.sh`、`datacheck/check.sh` 只是它的兼容别名。它用 flock 串行化，两个会话同时跑不会互相删缓存导致假失败。依赖版本统一由 `tools/typecheck/resolve_versions.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
+1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/check.py` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ 单测源码类型检查 + core/entry/data 离线断言）。`tools/` 只有 `check.py`（全部逻辑）和 `R.kt`（资源 id 桩）。`check.py` 支持 `--only entry,data` 分阶段（自动补依赖阶段）、`--force` 忽略缓存、内容哈希命中时跳过重复编译；stdout 被管道/工具捕获时逐行输出 NDJSON，退出码 0 通过 / 1 参数 / 2 环境网络 / 3 检查失败。它用 flock 串行化，两个会话同时跑不会互相删缓存导致假失败。依赖版本由 `check.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
 2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
@@ -21,7 +21,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 - `:app` Compose UI（目标/趋势/录入/设置）+ AppWidget（RemoteViews+Bitmap）+ DataStore
 - 录入写入唯一出口：进程级 `ui/entry/EntryRuntime.kt` 持有的 `DraftCoordinator`（`DraftCoordinator.kt`）。任何自动保存、切稿落库、删除、导入、设置/分数线写入都走 `DraftCoordinator` / `AppRepository` 的串行写锁，**不要**在页面里 `scope.launch` 直接写库或用 `collectLatest` 取消防抖任务。schema 变更改 `data/Models.kt` 的 `SCHEMA_VERSION` 并在 `DataMigrations` 写迁移、补 `DataSpec` 断言。
 - 规则断言：`core/src/test/.../CoreSpec.kt`（JUnit 壳 + 离线 VerifyMain 双入口）
-- 录入/数据断言：`app/src/test/.../EntryStateSpec.kt`、`app/src/test/.../DataSpec.kt`（离线 `tools/entrycheck`、`tools/datacheck`）
+- 录入/数据断言：`app/src/test/.../EntryStateSpec.kt`、`app/src/test/.../DataSpec.kt`（离线 `tools/check.py --only entry`、`--only data`）
 
 ## Git 流程（GitHub Flow）
 
@@ -31,7 +31,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 
 1. **从 main 切分支**：`git fetch origin && git switch -c feat/简短描述 origin/main`
    （本机长期分支就叫 `main`，跟踪 `origin/main`；新分支一律从 `origin/main` 拉，免得落后）
-2. **在分支上开发**：改 `:core` 规则先改规则并补断言，跑 `tools/typecheck/run.sh` 验；提交信息带 `feat/fix/docs/ci/build` 前缀
+2. **在分支上开发**：改 `:core` 规则先改规则并补断言，跑 `tools/check.py` 验；提交信息带 `feat/fix/docs/ci/build` 前缀
 3. **推分支**：`git push -u origin feat/简短描述`（GitHub 会抖，失败重试几轮）
 4. **开 PR**：`gh pr create --fill`；PR 触发 CI（单测 + debug/release 打包），绿了再合
 5. **审查通过后合并**：CI 绿了 `gh pr merge --squash --delete-branch`（远程分支也会自动删），然后 `git switch main && git pull --ff-only`
@@ -59,6 +59,6 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 
 ## 约定
 - 提交信息用 `feat/fix/docs/ci/build` 前缀
-- 新增 `R.xxx` 引用时同步 `tools/typecheck/R.kt` 的桩，否则本地类型检查会报未解析
+- 新增 `R.xxx` 引用时同步 `tools/R.kt` 的桩，否则本地类型检查会报未解析
 - 改 `versionName` 要跟 git tag 对齐
 - 不要改包名 `com.gaokao.score.app`（改名要动目录和 import，收益低）
