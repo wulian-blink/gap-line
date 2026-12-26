@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
@@ -50,6 +51,7 @@ import com.gaokao.score.app.data.defaultData
 import com.gaokao.score.app.ui.entry.EntryDraftState
 import com.gaokao.score.app.ui.entry.EntryRuntime
 import com.gaokao.score.app.ui.entry.EntryScreen
+import com.gaokao.score.app.ui.history.AllRecordsScreen
 import com.gaokao.score.app.ui.history.HistoryScreen
 import com.gaokao.score.app.ui.home.HomeScreen
 import com.gaokao.score.app.ui.settings.SettingsScreen
@@ -63,6 +65,7 @@ import kotlinx.coroutines.launch
 private enum class Tab(val label: String) {
     Home("首页"),
     Trend("趋势"),
+    Records("记录"),
     Entry("录入"),
     Settings("设置"),
 }
@@ -172,6 +175,19 @@ public fun AppRoot() {
         if (target != tab) haptics.tap()
         tab = target
     }
+    val openRecord: (ScoreSheet, Subject?) -> Unit = { sheet, subject ->
+        scope.launch {
+            if (coordinator.openRecord(sheet.id, today)) {
+                revealSubject = subject
+                if (subject != null || !sheet.isComplete) revealToken++
+                entryReady = true
+                tab = Tab.Entry.ordinal
+            }
+        }
+    }
+    val deleteRecords: (Set<String>) -> Unit = { ids ->
+        scope.launch { coordinator.deleteRecords(ids, today) }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -186,6 +202,7 @@ public fun AppRoot() {
                                 imageVector = when (item) {
                                     Tab.Home -> Icons.Filled.Home
                                     Tab.Trend -> Icons.AutoMirrored.Filled.ShowChart
+                                    Tab.Records -> Icons.AutoMirrored.Filled.List
                                     Tab.Entry -> Icons.Filled.Edit
                                     Tab.Settings -> Icons.Filled.Settings
                                 },
@@ -275,19 +292,14 @@ public fun AppRoot() {
                                 snapshot = current,
                                 scope = selectedScope,
                                 onScopeChange = { selectedScope = it },
-                                onOpenRecord = { sheet: ScoreSheet, subject: Subject? ->
-                                    scope.launch {
-                                        if (coordinator.openRecord(sheet.id, today)) {
-                                            revealSubject = subject
-                                            if (subject != null || !sheet.isComplete) revealToken++
-                                            entryReady = true
-                                            tab = Tab.Entry.ordinal
-                                        }
-                                    }
-                                },
-                                onDeleteRecords = { ids ->
-                                    scope.launch { coordinator.deleteRecords(ids, today) }
-                                },
+                                onOpenRecord = openRecord,
+                                onDeleteRecords = deleteRecords,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Tab.Records -> AllRecordsScreen(
+                                snapshot = current,
+                                onOpenRecord = openRecord,
+                                onDeleteRecords = deleteRecords,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             Tab.Settings -> SettingsScreen(
