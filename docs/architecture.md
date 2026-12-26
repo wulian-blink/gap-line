@@ -79,6 +79,21 @@ tools/typecheck/run.sh           # 首次下载约 200MB 依赖到 ~/.cache/gaok
 > 用 `run.sh` 而不是直接调 `typecheck.sh`：它用 `flock` 把整次检查串行化。
 > 两个会话/成员同时跑会互相删掉 `$CACHE/out-*` 目录，得到假失败。
 
+`run.sh` 的实现已收拢到 `tools/checklib/check.py`，任一阶段可单独跑：
+
+```bash
+tools/typecheck/run.sh --only entry,data   # 自动补齐 deps/core 等依赖阶段
+tools/typecheck/run.sh --list              # 阶段与依赖关系：deps,res,core,app,tests,entry,data
+```
+
+- **AI 契约**：stdout 非终端时逐行 NDJSON（每阶段一行 + 末尾 `result`），退出码 `0` 通过 /
+  `1` 参数 / `2` 环境或网络 / `3` 检查不通过；失败行的 `errors[]` 是解析过的
+  `file/line/col/message`，完整日志在 `log`。
+- **内容哈希缓存**：`$CACHE/stamp-<stage>.json` 记录输入哈希，源文件没变就跳过编译
+  （core/entry/data 仍重跑断言）；`--force` 强制重编。
+- **入口**：`typecheck.sh`/`entrycheck/check.sh`/`datacheck/check.sh` 都只是 `run.sh --only …`
+  的兼容包装。
+
 当前结果：**core 断言全过，app 0 error / 0 warning**。
 
 这套检查**覆盖不到**的部分（只能由 GitHub Actions 或电脑上的真实构建发现）：
