@@ -18,11 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,18 +45,18 @@ private enum class RecordFilter(val label: String) {
     PARTIAL("未完整"),
 }
 
-/** 全部记录：全屏管理视图，卡片/表格两种看法，点一条编辑、长按多选。 */
+/** 记录一级页：全部记录统一管理，卡片/表格两种看法，点一条编辑、长按多选。 */
 @Composable
 internal fun AllRecordsScreen(
     snapshot: ScoreService.Snapshot,
     onOpenRecord: (ScoreSheet, Subject?) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
-    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val basis = snapshot.basis
-    var filter by remember { mutableStateOf(RecordFilter.ALL) }
-    var subjectFilter by remember { mutableStateOf<Subject?>(null) }
-    var tableView by remember { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(RecordFilter.ALL) }
+    var subjectFilter by rememberSaveable { mutableStateOf<Subject?>(null) }
+    var tableView by rememberSaveable { mutableStateOf(false) }
     val selection = rememberRecordSelectionState()
 
     val all = remember(snapshot.sheets) { snapshot.sheets.asReversed() }
@@ -81,21 +78,18 @@ internal fun AllRecordsScreen(
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 4.dp, end = 12.dp, top = 4.dp),
+                    .padding(start = Spacing.Page, end = Spacing.Page, top = Spacing.Page, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "关闭")
-                }
                 Text(
-                    text = "全部记录",
+                    text = "记录",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )

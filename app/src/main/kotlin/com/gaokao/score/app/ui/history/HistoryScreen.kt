@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -55,8 +54,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
 import com.gaokao.score.app.ui.components.ScopeLabels
@@ -112,7 +109,6 @@ public fun HistoryScreen(
         onScopeChange = onScopeChange,
         onPageLeft = { index -> listStates[index].scrollToItem(0) },
     )
-    var showAllRecords by remember { mutableStateOf(false) }
 
     // 当前页列表向上滚过 24dp 收起顶部整块，回到顶部才展开；横向滑页途中不动布局。
     val topBarCollapsed = rememberTopBarCollapsed {
@@ -152,7 +148,6 @@ public fun HistoryScreen(
                     val target = Subject.ORDER.indexOf(subject) + 1
                     if (target > 0) onScopeChange(target)
                 },
-                onOpenAllRecords = { showAllRecords = true },
             )
         } else {
             TrendSubjectPage(
@@ -160,23 +155,7 @@ public fun HistoryScreen(
                 subject = Subject.ORDER[index - 1],
                 listState = listStates[index],
                 onOpenRecord = onOpenRecord,
-            )
-        }
-    }
-
-    if (showAllRecords) {
-        Dialog(
-            onDismissRequest = { showAllRecords = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            AllRecordsScreen(
-                snapshot = snapshot,
-                onOpenRecord = { sheet, subject ->
-                    showAllRecords = false
-                    onOpenRecord(sheet, subject)
-                },
                 onDeleteRecords = onDeleteRecords,
-                onDismiss = { showAllRecords = false },
             )
         }
     }
@@ -189,7 +168,6 @@ private fun TrendTotalPage(
     onOpenRecord: (ScoreSheet, Subject?) -> Unit,
     onDeleteRecords: (Set<String>) -> Unit,
     onOpenSubject: (Subject) -> Unit,
-    onOpenAllRecords: () -> Unit,
 ) {
     val basis = snapshot.basis
     val complete = remember(snapshot.complete) { snapshot.complete.asReversed() }
@@ -214,7 +192,7 @@ private fun TrendTotalPage(
             verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
         ) {
             if (assessment == null || latest == null) {
-                item { EmptyTrendCard(onOpenAllRecords) }
+                item { EmptyTrendCard() }
             } else {
                 val improvement = snapshot.improvement
                 val targetGapText = if (assessment.isCapped) {
@@ -288,14 +266,6 @@ private fun TrendTotalPage(
                     )
                 }
             }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onOpenAllRecords) { Text("全部记录") }
-                }
-            }
         }
     }
 
@@ -307,6 +277,7 @@ private fun TrendSubjectPage(
     subject: Subject,
     listState: LazyListState,
     onOpenRecord: (ScoreSheet, Subject?) -> Unit,
+    onDeleteRecords: (Set<String>) -> Unit,
 ) {
     val basis = snapshot.basis
     var includeQuizzes by rememberSaveable(subject) { mutableStateOf(true) }
@@ -334,132 +305,168 @@ private fun TrendSubjectPage(
         points.mapIndexed { index, point -> point to points.getOrNull(index - 1) }.asReversed()
     }
     val sheetsById = remember(snapshot.sheets) { snapshot.sheets.associateBy { it.id } }
+    val selection = rememberRecordSelectionState()
+    val selectableSheets = remember(points, sheetsById) {
+        points.asReversed().mapNotNull { sheetsById[it.sheetId] }
+    }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = Spacing.Page),
-        contentPadding = PaddingValues(top = Spacing.BetweenCards, bottom = Spacing.Page),
-        verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
-    ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = includeQuizzes,
-                    onClick = { includeQuizzes = true },
-                    label = { Text("含小测") },
-                )
-                FilterChip(
-                    selected = !includeQuizzes,
-                    onClick = { includeQuizzes = false },
-                    label = { Text("只完整考试") },
+    Column(modifier = Modifier.fillMaxSize()) {
+        RecordSelectionHost(
+            state = selection,
+            allSheets = selectableSheets,
+            basis = basis,
+            onDelete = onDeleteRecords,
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = Spacing.Page),
+            contentPadding = PaddingValues(top = Spacing.BetweenCards, bottom = Spacing.Page),
+            verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
+        ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = includeQuizzes,
+                        onClick = { includeQuizzes = true },
+                        label = { Text("含小测") },
+                    )
+                    FilterChip(
+                        selected = !includeQuizzes,
+                        onClick = { includeQuizzes = false },
+                        label = { Text("只完整考试") },
+                    )
+                }
+            }
+            item {
+                KpiStrip(
+                    items = listOf(
+                        KpiItem("最近", latest?.value?.toString() ?: "—"),
+                        KpiItem(
+                            label = "较上次",
+                            value = summary.latestDelta?.let { formatSigned(it) } ?: "—",
+                            color = scoreChangeColor(summary.latestDelta),
+                        ),
+                        KpiItem(
+                            label = "目标差",
+                            value = when {
+                                comparison?.hasTarget == true -> formatDelta(comparison.delta)
+                                latest != null && !latest.complete -> "小测不计"
+                                else -> "—"
+                            },
+                            color = if (comparison?.hasTarget == true) {
+                                gapColor(comparison.direction, comparison.level)
+                            } else {
+                                Color.Unspecified
+                            },
+                        ),
+                        KpiItem(
+                            label = "排名",
+                            value = latestRank?.toString() ?: "—",
+                            caption = when {
+                                rankDelta == null -> null
+                                rankDelta < 0 -> "前进 ${-rankDelta} 名"
+                                rankDelta > 0 -> "后退 $rankDelta 名"
+                                else -> "名次持平"
+                            },
+                            captionColor = rankChangeColor(rankDelta),
+                        ),
+                    ),
                 )
             }
-        }
-        item {
-            KpiStrip(
-                items = listOf(
-                    KpiItem("最近", latest?.value?.toString() ?: "—"),
-                    KpiItem(
-                        label = "较上次",
-                        value = summary.latestDelta?.let { formatSigned(it) } ?: "—",
-                        color = scoreChangeColor(summary.latestDelta),
+            item {
+                TrendChartCard(
+                    title = "${subject.label}趋势",
+                    values = points.map { it.value },
+                    dates = points.map { it.date },
+                    // 混合了小测时不画完整考试目标虚线，避免把单科小测的 y 轴拉开
+                    target = if (includeQuizzes) null else target,
+                    note = if (includeQuizzes) "含小测（目标差与参考线只在完整考试口径展示）" else "只完整考试",
+                )
+            }
+            item {
+                KpiStrip(
+                    items = listOf(
+                        KpiItem("平均", summary.average?.let { String.format(Locale.US, "%.1f", it) } ?: "—"),
+                        KpiItem("最高", summary.max?.toString() ?: "—"),
+                        KpiItem("最低", summary.min?.toString() ?: "—"),
+                        KpiItem("波动", summary.range?.toString() ?: "—"),
                     ),
-                    KpiItem(
-                        label = "目标差",
-                        value = when {
-                            comparison?.hasTarget == true -> formatDelta(comparison.delta)
-                            latest != null && !latest.complete -> "小测不计"
-                            else -> "—"
-                        },
-                        color = if (comparison?.hasTarget == true) {
-                            gapColor(comparison.direction, comparison.level)
-                        } else {
-                            Color.Unspecified
-                        },
-                    ),
-                    KpiItem(
-                        label = "排名",
-                        value = latestRank?.toString() ?: "—",
-                        caption = when {
-                            rankDelta == null -> null
-                            rankDelta < 0 -> "前进 ${-rankDelta} 名"
-                            rankDelta > 0 -> "后退 $rankDelta 名"
-                            else -> "名次持平"
-                        },
-                        captionColor = rankChangeColor(rankDelta),
-                    ),
-                ),
-            )
-        }
-        item {
-            TrendChartCard(
-                title = "${subject.label}趋势",
-                values = points.map { it.value },
-                dates = points.map { it.date },
-                // 混合了小测时不画完整考试目标虚线，避免把单科小测的 y 轴拉开
-                target = if (includeQuizzes) null else target,
-                note = if (includeQuizzes) "含小测（目标差与参考线只在完整考试口径展示）" else "只完整考试",
-            )
-        }
-        item {
-            KpiStrip(
-                items = listOf(
-                    KpiItem("平均", summary.average?.let { String.format(Locale.US, "%.1f", it) } ?: "—"),
-                    KpiItem("最高", summary.max?.toString() ?: "—"),
-                    KpiItem("最低", summary.min?.toString() ?: "—"),
-                    KpiItem("波动", summary.range?.toString() ?: "—"),
-                ),
-            )
-        }
-        item {
-            Text(
-                text = "单科记录（${points.size} 条）",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
-        if (points.isEmpty()) {
+                )
+            }
             item {
                 Text(
-                    text = "这一科还没有记录。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "单科记录（${points.size} 条）",
+                    style = MaterialTheme.typography.titleMedium,
                 )
             }
-        }
-        items(rows, key = { it.first.sheetId }) { (point, prev) ->
-            val sheet = sheetsById[point.sheetId]
-            SubjectRecordRow(
-                point = point,
-                prev = prev,
-                onClick = { sheet?.let { onOpenRecord(it, subject) } },
-            )
+            if (points.isEmpty()) {
+                item {
+                    Text(
+                        text = "这一科还没有记录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(rows, key = { it.first.sheetId }) { (point, prev) ->
+                val sheet = sheetsById[point.sheetId]
+                if (sheet != null) {
+                    SubjectRecordRow(
+                        point = point,
+                        prev = prev,
+                        selectionMode = selection.selecting,
+                        selected = point.sheetId in selection.selectedIds,
+                        onClick = {
+                            if (selection.selecting) {
+                                selection.toggle(point.sheetId)
+                            } else {
+                                onOpenRecord(sheet, subject)
+                            }
+                        },
+                        onLongClick = { selection.start(point.sheetId) },
+                    )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SubjectRecordRow(
     point: Stats.SubjectPoint,
     prev: Stats.SubjectPoint?,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val delta = prev?.let { point.value - it.value }
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClickLabel = "编辑这条记录", role = Role.Button, onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = selectionCardColors(selected),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = if (selectionMode) "选择这条记录" else "编辑这条记录",
+                    role = Role.Button,
+                    onLongClickLabel = "多选",
+                    onLongClick = onLongClick,
+                    onClick = onClick,
+                )
                 .padding(horizontal = Spacing.CardInner, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) {
+                Checkbox(checked = selected, onCheckedChange = { onClick() })
+                Spacer(Modifier.width(InlineGap))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(point.date.toString(), style = MaterialTheme.typography.bodyMedium)
                 if (!point.complete) {
@@ -496,7 +503,7 @@ private fun SubjectRecordRow(
 }
 
 @Composable
-private fun EmptyTrendCard(onOpenAllRecords: () -> Unit) {
+private fun EmptyTrendCard() {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -509,11 +516,10 @@ private fun EmptyTrendCard(onOpenAllRecords: () -> Unit) {
         ) {
             Text("还没有六科完整成绩", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "单科记录可在左右滑动查看，也可以去“全部记录”里找。",
+                text = "单科记录可在左右滑动查看；全部记录在底部「记录」页。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = onOpenAllRecords) { Text("全部记录") }
         }
     }
 }
@@ -598,14 +604,23 @@ internal fun RecordCard(
     val total = sheet.total(basis)
     val delta = prevTotal?.let { total - it }
     Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         colors = selectionCardColors(selected),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(modifier = Modifier.padding(Spacing.CardInner)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
+                    role = Role.Button,
+                    onLongClickLabel = "多选",
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(Spacing.CardInner),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selectionMode) {
                     Checkbox(checked = selected, onCheckedChange = { onClick() })
@@ -653,14 +668,23 @@ internal fun PartialRecordCard(
     modifier: Modifier = Modifier,
 ) {
     Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         colors = selectionCardColors(selected),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(modifier = Modifier.padding(Spacing.CardInner)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
+                    role = Role.Button,
+                    onLongClickLabel = "多选",
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(Spacing.CardInner),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selectionMode) {
                     Checkbox(checked = selected, onCheckedChange = { onClick() })

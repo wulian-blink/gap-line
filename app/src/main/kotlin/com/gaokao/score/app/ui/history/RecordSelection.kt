@@ -27,8 +27,9 @@ import com.gaokao.score.core.ScoreSheet
 /**
  * 记录多选态。
  *
- * 趋势总分页和“全部记录”页各有一套完全相同的选择态（选择/取消/删除确认/对比弹窗），
- * 以前是两份复制粘贴。抽成一个状态对象 + 一个宿主 Composable，两页只负责把列表传进来。
+ * 趋势总分页、趋势单科页和“记录”一级页各有一套完全相同的选择态
+ * （选择/取消/删除确认/对比弹窗）。抽成一个状态对象 + 一个宿主 Composable，
+ * 三页只负责把当前列表按显示顺序传进来。
  */
 internal class RecordSelectionState {
     var selecting: Boolean by mutableStateOf(false)
@@ -57,6 +58,8 @@ internal class RecordSelectionState {
     fun retain(availableIds: Set<String>) {
         if (selectedIds.any { it !in availableIds }) {
             selectedIds = selectedIds.intersect(availableIds)
+            // 筛选后一条都不剩就退出多选，不留下“已选 0 条”的空操作条。
+            if (selecting && selectedIds.isEmpty()) selecting = false
         }
     }
 }

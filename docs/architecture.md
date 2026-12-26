@@ -409,3 +409,13 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
   - 所有 kotlinc 调用走严格模式（退出码非 0 立即失败，绝不 `|| true`；classpath 精确来自 `libs-classpath.txt`，`android.jar` 放末尾防止它内置的 coroutines 类桩顶掉真 coroutines）；
   - `tools/check.py` 依次跑：资源/清单/R 桩自检 → core 断言 → 全量 app 类型检查（0 warning 强制）→ 测试源码类型检查（`-Xfriend-paths`）→ 离线 entry 断言（含 DraftCoordinator 并发仿真）→ 离线 data 断言（含真 zip 测试）；
   - 资源自检增加对 `AndroidManifest.xml` 资源引用与类路径、`tools/R.kt` 桩与真实 `res/` 双向一致性、代码中 `R.*` 引用与桩一致性的检查。
+
+## ADR-18 · v0.5.5：记录一级页、单科页多选与圆角按压区
+
+背景：全部记录藏在趋势总分页底部按钮 + Dialog 里；长按多选只在总分页和记录页生效，单科页长按只出方形灰块；按压高亮不跟随卡片圆角。
+
+决策：
+
+- **底栏 5 项**：首页 / 趋势 / 记录 / 录入 / 设置。`AllRecordsScreen` 去掉关闭按钮和 Dialog 壳，直接作为 Records tab；趋势页删掉「全部记录」按钮、弹窗与空态入口（空态文案提示去底部「记录」页）。底栏项 `Tab.entries` 的顺序同时是 `tab` 下标和 NavigationBar 顺序。
+- **单科页接入同一套多选**：`TrendSubjectPage` 复用 `RecordSelectionState` + `RecordSelectionHost`，`selectableSheets` 按列表显示顺序（最新在前）组装；`SubjectRecordRow` 支持长按进入多选、多选态显示 Checkbox 并点击切换；`retain` 清空后自动退出选择态，不留下“已选 0 条”。
+- **按压区跟随圆角**：`RecordCard`、`PartialRecordCard`、`SubjectRecordRow` 的 `combinedClickable` 从 Card 外层移进 Card 内容（Surface 的 `clip(shape)` 之内），涟漪/按压高亮按 `shapes.medium` 圆角裁剪，不再出现直角灰块；同时补 `Role.Button` / `onClickLabel` / `onLongClickLabel` 语义。
