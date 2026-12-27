@@ -75,7 +75,10 @@ private const val RestShrinkDelay = 130L
  *    手指横滑离开（超过 touchSlop）松手时**不跳页**，让外层 pager / 列表正常处理滑动。
  * 2. 长按拖动：长按触发展开；拖动过程中调用 `onPreview` 预览目标页，`expanded` 一旦因手势取消 / 组件销毁中断
  *    也会在 `finally` 里复位，绝不出现 `labels.size` 变化（录入页 6↔7 个点）后卡在展开态的情况。
- * 3. 延迟收缩任务用 `shrinkJob` 记录并在每次新按下时立即取消，不再出现“130ms 内重新长按被中途缩回”。
+ * 3. 延迟收缩任务用 `shrinkJob` 记录，只在下一次长按真正进入拖动时取消它。
+ *    注意不能把取消放在 `awaitEachGesture` 每轮开头：手势块返回后，`awaitEachGesture` 的
+ *    `awaitAllPointersUp()` 发现当前事件（就是刚松手的那次 UP）已经没有按下的指针，会立刻开始下一轮，
+ *    把刚排上的收缩任务原地取消 —— 展开态就永远收不回去。
  */
 @Composable
 public fun PageDots(
@@ -119,7 +122,6 @@ public fun PageDots(
             .pointerInput(labels.size, slotPx, touchSlop) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 awaitEachGesture {
-                    shrinkJob?.cancel()
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val width = size.width.toFloat()
 
@@ -138,6 +140,7 @@ public fun PageDots(
 
                     // 阶段二：已进入长按拖动（scrub）
                     haptics.confirm()
+                    shrinkJob?.cancel()
                     expanded = true
                     scrubIndex = indexAt(down.position.x, width)
                     currentOnPreview(scrubIndex)
