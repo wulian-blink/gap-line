@@ -8,7 +8,7 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 
 ## 动手前必须知道
 1. **手机上不能完整构建 APK**（aapt2 没有 aarch64 版本）。改完代码用 `tools/check.py` 验（资源/清单/R 桩自检 + core 断言 + 全量 app 类型检查（**0 error / 0 warning 强制**）+ entry/data 离线断言（含单测源码类型检查））。`tools/` 只有 `check.py`（全部逻辑）和 `R.kt`（资源 id 桩）。`check.py` 支持 `--only entry,data` 分阶段（自动补依赖阶段）、`--force` 忽略缓存、`--jobs N` 控并行（默认 3：core 完成后 app/entry/data 同时跑；前置失败则依赖阶段 skipped、独立阶段跑完汇总）、内容哈希命中时跳过重复编译；stdout 被管道/工具捕获时逐行输出 NDJSON（stage_start / stage / result），退出码 0 通过 / 1 参数 / 2 环境网络 / 3 检查失败。它用 flock 串行化，两个会话同时跑不会互相删缓存导致假失败。依赖版本由 `check.py` 从 `libs.versions.toml` + Compose BOM 解析，不要往脚本里手写版本号。然后 push 让 GitHub Actions 编。
-2. **走 GitHub Flow**：`main` 是唯一长期分支，改动一律从 `main` 开短期分支 → 推分支 → 开 PR → 审查合并 → 合并即部署。不要直接往 `main` 推代码，细节见下文「Git 流程（GitHub Flow）」。发版 `git tag -a vX.Y.Z && git push origin refs/tags/vX.Y.Z`（tag 只在 `main` 上打，CI 会建 Release 并挂 APK 直链）。
+2. **直接提交到 `main`，不开 PR**：`main` 是唯一长期分支；改动直接 commit 到 `main` 后 push 即可（也可以开短期分支，再合并回 `main`）。用户明确要求：PR 是给其他提交者的，不要为他的改动开 PR；**不要主动 bump `versionCode` / `versionName`**；只有用户明确说「打 tag / 发新版本」时才发版（见下文「发版流程」）。
 3. GitHub 网络抖动常见，push/下载失败就重试几轮。
 4. `gh` 已登录 wulian-blink（token 在 `~/.config/gh/hosts.yml`，无 delete_repo 权限）。
 5. **日常装机用 release 包**（`assembleRelease`，debuggable=false 才有 AOT + Compose release 变体）。签名固定在 `keystore/gaokao-release.jks` + `keystore.properties`（故意进仓库，见文件内注释），debug 与 release 同签名，别再让 CI 现生成 debug keystore——那会让覆盖安装必然失败。
@@ -23,31 +23,25 @@ Android 原生 APP（Kotlin + Compose M3）。录入高考六科成绩 → 换�
 - 规则断言：`core/src/test/.../CoreSpec.kt`（JUnit 壳 + 离线 VerifyMain 双入口）
 - 录入/数据断言：`app/src/test/.../EntryStateSpec.kt`、`app/src/test/.../DataSpec.kt`（离线 `tools/check.py --only entry`、`--only data`）
 
-## Git 流程（GitHub Flow）
+## Git 流程（用户规则：直接提交，不开 PR）
 
-`main` 是唯一长期分支，永远处于可部署状态；其余都是短期分支，合并后即删。
+`main` 是唯一长期分支。直接按下面做，**不要开 PR**（用户：PR 是给其他提交者的，他的改动只需要提交/把分支合进主线）。
 
-`main` 已开分支保护（enforce_admins，对所有人都生效）：只能经 PR 合并、必须过 CI「单元测试 + 打包 APK」且分支要与 `main` 同步、禁止直推 / 强推 / 删除、只允许 squash（线性历史）、合并后远程分支自动删除。所以下面第 1～5 步不是建议而是唯一可行路径。
+1. 先 `git fetch origin && git status`，确认当前 `main` 与 `origin/main` 同步（本机长期分支叫 `main`）。
+2. 改动 + 跑 `tools/check.py` 验；提交信息带 `feat/fix/docs/ci/build` 前缀。
+3. 直接在 `main` 上 commit 后 `git push origin main`（也可以开短期分支，提交后合并回 `main` 再 push；GitHub 网络抖动就重试几轮）。
+4. 普通改动**不要**动 `versionCode` / `versionName`，不要打 tag、不要发 Release。
+5. 如果 `main` 的分支保护拦截直推：先告诉用户，不要自行改走 PR。
 
-1. **从 main 切分支**：`git fetch origin && git switch -c feat/简短描述 origin/main`
-   （本机长期分支就叫 `main`，跟踪 `origin/main`；新分支一律从 `origin/main` 拉，免得落后）
-2. **在分支上开发**：改 `:core` 规则先改规则并补断言，跑 `tools/check.py` 验；提交信息带 `feat/fix/docs/ci/build` 前缀
-3. **推分支**：`git push -u origin feat/简短描述`（GitHub 会抖，失败重试几轮）
-4. **开 PR**：`gh pr create --fill`；PR 触发 CI（单测 + debug/release 打包），绿了再合
-5. **审查通过后合并**：CI 绿了 `gh pr merge --squash --delete-branch`（远程分支也会自动删），然后 `git switch main && git pull --ff-only`
-6. **合并即部署**：`main` 上每次合并都产出 APK artifact；要正式包再打 tag `vX.Y.Z` 发 Release
-
-不要直接往 `main` 推，不要在 `main` 上直接 commit；只有一个例外：纯本地不改仓库的探查（log/diff）不算改动，不需要 PR。
-
-## 发版流程（"要装机才知道修没修好"的改动）
-1. `versionCode` +1、`versionName` 与将来的 tag 对齐（例：0.3.3 ↔ `v0.3.3`）。
-2. 走正常 GitHub Flow 合并到 `main`（CI 绿）。
-3. 在 `main` 上打 tag：`git tag -a vX.Y.Z -m "..." && git push origin refs/tags/vX.Y.Z`，
+## 发版流程（只在用户明确说「打 tag / 发新版本」时）
+1. 先把 `versionCode` +1、`versionName` 与这次要打的 tag 对齐（例：0.3.3 ↔ `v0.3.3`），提交并推送到 `main`。
+2. 在 `main` 上打 tag：`git tag -a vX.Y.Z -m "..." && git push origin refs/tags/vX.Y.Z`，
    CI 自动建 Release 并挂 `gaokao-score-release.apk` 直链。
-4. 主动把 release APK 下到手机下载目录（用 `ghdl`，GitHub 单连接会被限速）：
+3. 把 release APK 下到手机下载目录（用 `ghdl`，GitHub 单连接会被限速）：
    `ghdl -d /sdcard/Download/DSH-Go -o gaokao-score-vX.Y.Z.apk <Release 里 release.apk 的直链>`
-5. Release 正文里的"改了什么"由自动生成的提交列表 + PR 说明承担，不要在 workflow 里写死当次清单
+4. Release 正文里的"改了什么"由自动生成的提交列表承担，不要在 workflow 里写死当次清单
    （下次打 tag 会原样带出去，变成过期说明）。
+5. 平时（用户没明确要求发版）**不要主动打 tag / 发 Release / bump 版本号**。
 
 ### 已随 v0.5.5 一起发布的历史修复（2026-12-26 大重构）
 2026-12-26 完成了一次大型 Bug 排查与代码重构（schema 升 v4、单写入 `DraftCoordinator`、原始分口径目标线自洽、分数线逐科编辑、本地严格校验工具链等）。
