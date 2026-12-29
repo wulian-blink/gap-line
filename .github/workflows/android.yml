@@ -58,11 +58,26 @@ jobs:
         run: |
           ./gradlew :core:test :app:testDebugUnitTest --stacktrace
 
-      # 2) 完整打包（这一步才会真正校验 Compose UI 与小组件）
+      # 2) 完整 Android Lint：lintVital 只查 fatal 级，这里跑完整规则
+      #    （NewApi、Manifest、RemoteViewLayout、Compose lint、无障碍等）
+      - name: Android Lint（完整）
+        run: ./gradlew :app:lintRelease --stacktrace
+
+      - name: 上传 Lint 报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report
+          path: |
+            app/build/reports/lint-results-*
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # 3) 完整打包（这一步才会真正校验 Compose UI 与小组件）
       - name: 打包 debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      # 3) release 包：debuggable=false 才不会被系统当成可调试包（也就不会跳过 AOT），
+      # 4) release 包：debuggable=false 才不会被系统当成可调试包（也就不会跳过 AOT），
       #    并且依赖解析到 Compose 的 release 变体（去掉大量运行时断言）。
       #    签名来自仓库里的 keystore/，不需要任何 secrets。
       - name: 打包 release APK
