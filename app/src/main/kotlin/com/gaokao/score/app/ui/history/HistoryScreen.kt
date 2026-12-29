@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,6 +73,7 @@ import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Stats
 import com.gaokao.score.core.Subject
+import com.gaokao.score.core.SubjectComparison
 import java.util.Locale
 
 /** 多选态下能做的事。 */
@@ -88,6 +90,14 @@ internal enum class HistoryAction(
 private val CardHeadGap = 8.dp
 private val InlineGap = 4.dp
 private val SubjectRowGap = 6.dp
+/**
+ * 单科卡片内容区的最小高度：默认字号下六科网格两行（12/16 + 14/20 + 12/16）× 2 + 行距 6 = 110。
+ * 选中单科后撑住同样的卡片高度，多出来的空间用来放趋势文字。
+ */
+private val SubjectCardBodyMinHeight = 110.dp
+private val FocusScoreWidth = 100.dp
+private val FocusScoreGap = 20.dp
+private val FocusTrendRowHeight = 28.dp
 private val BarPaddingH = 8.dp
 private val BarPaddingV = 4.dp
 private val BarIconSize = 18.dp
@@ -709,6 +719,173 @@ internal fun PartialRecordCard(
             Spacer(Modifier.height(CardHeadGap))
             SubjectGrid(sheet = sheet, basis = basis, prevSheet = null)
         }
+    }
+}
+
+/** 记录页选中单科时，一张卡片展示这一科所需的派生数据。 */
+internal data class SubjectCardFocus(
+    val subject: Subject,
+    val value: Int,
+    /** 相对上一条有该科记录的变化；没有更早的记录时为 null。 */
+    val delta: Int?,
+    /** 该科当前所有记录里的最高分（含小测，和趋势页默认口径一致）。 */
+    val max: Int?,
+    val isMax: Boolean,
+    /** 该科排名；没有填排名时为 null。 */
+    val rank: Int?,
+    /** 仅完整记录且拿到当前目标线时有值；小测/未完整的卡片不拿它算目标差。 */
+    val comparison: SubjectComparison?,
+)
+
+/**
+ * 选中某个科目时的记录卡片。
+ *
+ * 外框和六科卡片同高：日期行 + 8dp 间距 + 110dp 内容区 + 16dp 内边距。
+ * 内容区左侧放大号单科分，右侧三行文字补「较上次 / 距最高 / 距目标」。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SubjectRecordCard(
+    sheet: ScoreSheet,
+    focus: SubjectCardFocus,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val targetText: String
+    val targetColor: Color
+    if (!sheet.isComplete) {
+        targetText = "小测不计"
+        targetColor = MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        val comparison = focus.comparison
+        if (comparison?.hasTarget == true) {
+            targetText = formatDelta(comparison.delta)
+            targetColor = gapColor(comparison.direction, comparison.level)
+        } else {
+            targetText = "未设目标"
+            targetColor = MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
+    val maxText = when {
+        focus.max == null -> "—"
+        focus.isMax -> "历史最高"
+        else -> (focus.max - focus.value).toString()
+    }
+    val subjectText = if (focus.rank != null) {
+        "${focus.subject.label} · 排名 ${focus.rank}"
+    } else {
+        focus.subject.label
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = selectionCardColors(selected),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
+                    role = Role.Button,
+                    onLongClickLabel = "多选",
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(Spacing.CardInner),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selectionMode) {
+                    Checkbox(checked = selected, onCheckedChange = { onClick() })
+                    Spacer(Modifier.width(InlineGap))
+                }
+                Text(sheet.date.toString(), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.weight(1f))
+                if (!sheet.isComplete) {
+                    SmallTag("未完整")
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = subjectText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = CardHeadGap)
+                    .heightIn(min = SubjectCardBodyMinHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FocusScoreGap),
+            ) {
+                Text(
+                    text = focus.value.toString(),
+                    modifier = Modifier.width(FocusScoreWidth),
+                    style = MaterialTheme.typography.displayMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    SubjectTrendRow(
+                        label = "较上次",
+                        value = focus.delta?.let(::formatSigned) ?: "首次记录",
+                        valueColor = if (focus.delta == null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            scoreChangeColor(focus.delta)
+                        },
+                    )
+                    SubjectTrendRow(
+                        label = "距最高",
+                        value = maxText,
+                        valueColor = if (focus.isMax) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.Unspecified
+                        },
+                    )
+                    SubjectTrendRow(
+                        label = "距目标",
+                        value = targetText,
+                        valueColor = targetColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubjectTrendRow(
+    label: String,
+    value: String,
+    valueColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(FocusTrendRowHeight),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            color = valueColor,
+            maxLines = 1,
+        )
     }
 }
 

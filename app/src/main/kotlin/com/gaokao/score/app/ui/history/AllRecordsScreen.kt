@@ -30,12 +30,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.data.ScoreService
+import com.gaokao.score.app.ui.components.formatSigned
+import com.gaokao.score.app.ui.components.scoreChangeColor
 import com.gaokao.score.app.ui.theme.Spacing
 import com.gaokao.score.core.ScoreBasis
+import com.gaokao.score.core.ScoreEngine
 import com.gaokao.score.core.ScoreSheet
 import com.gaokao.score.core.Subject
 
@@ -60,7 +64,7 @@ internal fun AllRecordsScreen(
     val selection = rememberRecordSelectionState()
 
     val all = remember(snapshot.sheets) { snapshot.sheets.asReversed() }
-    val records = remember(all, filter, subjectFilter) {
+    val records = remember(all, filter, subjectFilter, basis) {
         val selectedSubject = subjectFilter
         all.filter { sheet ->
             val typeOk = when (filter) {
@@ -68,13 +72,38 @@ internal fun AllRecordsScreen(
                 RecordFilter.COMPLETE -> sheet.isComplete
                 RecordFilter.PARTIAL -> !sheet.isComplete
             }
-            val subjectOk = selectedSubject == null || sheet.scoreOf(selectedSubject) != null
+            val subjectOk = selectedSubject == null ||
+                sheet.scoreOf(selectedSubject)?.hasValue(basis) == true
             typeOk && subjectOk
         }
     }
     val completeAsc = snapshot.complete
     val prevComplete = remember(completeAsc) {
         completeAsc.mapIndexed { index, sheet -> sheet.id to completeAsc.getOrNull(index - 1) }.toMap()
+    }
+    // 选中单科后，卡片按「该科全部记录（含小测）」算较上次/最高：
+    // 和趋势页默认口径一致，完整/未完整筛选只决定列出哪些卡片，不改变参照。
+    val subjectFocus = remember(snapshot, subjectFilter) {
+        val subject = subjectFilter ?: return@remember emptyMap<String, SubjectCardFocus>()
+        val points = snapshot.subjectStats[subject]?.points.orEmpty()
+        val max = points.maxOfOrNull { it.value }
+        val targetLine = snapshot.assessment?.targetLine
+        points.mapIndexed { index, point ->
+            val previous = points.getOrNull(index - 1)
+            point.sheetId to SubjectCardFocus(
+                subject = subject,
+                value = point.value,
+                delta = previous?.let { point.value - it.value },
+                max = max,
+                isMax = max != null && point.value == max,
+                rank = point.rank,
+                comparison = if (point.complete) {
+                    ScoreEngine.compareSubject(subject, point.value, targetLine, basis)
+                } else {
+                    null
+                },
+            )
+        }.toMap()
     }
 
     Surface(
@@ -158,18 +187,35 @@ internal fun AllRecordsScreen(
                     modifier = Modifier.padding(Spacing.Page),
                 )
             } else if (tableView) {
-                RecordTable(
-                    records = records,
-                    basis = basis,
-                    selectedIds = selection.selectedIds,
-                    onRecordClick = { sheet ->
-                        if (selection.selecting) selection.toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
-                    },
-                    onRecordLongClick = { sheet -> selection.start(sheet.id) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
+                val selectedSubject = subjectFilter
+                if (selectedSubject != null) {
+                    SubjectRecordTable(
+                        records = records,
+                        subject = selectedSubject,
+                        focusBySheet = subjectFocus,
+                        selectedIds = selection.selectedIds,
+                        onRecordClick = { sheet ->
+                            if (selection.selecting) selection.toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
+                        },
+                        onRecordLongClick = { sheet -> selection.start(sheet.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                } else {
+                    RecordTable(
+                        records = records,
+                        basis = basis,
+                        selectedIds = selection.selectedIds,
+                        onRecordClick = { sheet ->
+                            if (selection.selecting) selection.toggle(sheet.id) else onOpenRecord(sheet, subjectFilter)
+                        },
+                        onRecordLongClick = { sheet -> selection.start(sheet.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -183,7 +229,24 @@ internal fun AllRecordsScreen(
                     verticalArrangement = Arrangement.spacedBy(Spacing.BetweenCards),
                 ) {
                     items(records, key = { it.id }) { sheet ->
-                        if (sheet.isComplete) {
+                        val focus = subjectFocus[sheet.id]
+                        if (focus != null) {
+                            SubjectRecordCard(
+                                sheet = sheet,
+                                focus = focus,
+                                selectionMode = selection.selecting,
+                                selected = sheet.id in selection.selectedIds,
+                                onClick = {
+                                    if (selection.selecting) {
+                                        selection.toggle(sheet.id)
+                                    } else {
+                                        onOpenRecord(sheet, subjectFilter)
+                                    }
+                                },
+                                onLongClick = { selection.start(sheet.id) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        } else if (sheet.isComplete) {
                             val prev = prevComplete[sheet.id]
                             RecordCard(
                                 sheet = sheet,
@@ -335,6 +398,82 @@ private fun RecordTable(
     }
 }
 
+@Composable
+private fun SubjectRecordTable(
+    records: List<ScoreSheet>,
+    subject: Subject,
+    focusBySheet: Map<String, SubjectCardFocus>,
+    selectedIds: Set<String>,
+    onRecordClick: (ScoreSheet) -> Unit,
+    onRecordLongClick: (ScoreSheet) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dateWidth = 88.dp
+    val typeWidth = 56.dp
+    val subjectWidth = 64.dp
+    val deltaWidth = 72.dp
+    val rowHeight = 44.dp
+
+    LazyColumn(
+        modifier = modifier.padding(horizontal = Spacing.Page),
+    ) {
+        item {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TableText("日期", dateWidth, header = true, rowHeight = rowHeight)
+                TableText("类型", typeWidth, header = true, rowHeight = rowHeight)
+                TableText(subject.label, subjectWidth, header = true, rowHeight = rowHeight)
+                TableText("较上次", deltaWidth, header = true, rowHeight = rowHeight)
+            }
+        }
+        items(records, key = { it.id }) { sheet ->
+            val selected = sheet.id in selectedIds
+            val click = { onRecordClick(sheet) }
+            val longClick = { onRecordLongClick(sheet) }
+            val focus = focusBySheet[sheet.id]
+            val delta = focus?.delta
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateItem(),
+            ) {
+                TableText(
+                    text = sheet.date.toString().takeLast(5),
+                    width = dateWidth,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onClick = click,
+                    onLongClick = longClick,
+                )
+                TableText(
+                    text = if (sheet.isComplete) "完整" else "未完整",
+                    width = typeWidth,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onClick = click,
+                    onLongClick = longClick,
+                )
+                TableText(
+                    text = focus?.value?.toString() ?: "—",
+                    width = subjectWidth,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onClick = click,
+                    onLongClick = longClick,
+                )
+                TableText(
+                    text = delta?.let(::formatSigned) ?: "—",
+                    width = deltaWidth,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onClick = click,
+                    onLongClick = longClick,
+                    textColor = if (delta == null) null else scoreChangeColor(delta),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TableText(
@@ -345,6 +484,7 @@ private fun TableText(
     selected: Boolean = false,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    textColor: Color? = null,
 ) {
     val modifier = Modifier
         .width(width)
@@ -373,7 +513,11 @@ private fun TableText(
         Text(
             text = text,
             style = if (header) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-            color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            color = when {
+                header -> MaterialTheme.colorScheme.onSurfaceVariant
+                textColor != null -> textColor
+                else -> MaterialTheme.colorScheme.onSurface
+            },
             fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.Center,
             maxLines = 1,
