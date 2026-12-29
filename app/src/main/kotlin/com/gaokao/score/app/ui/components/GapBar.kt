@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.ui.MotionTier
@@ -106,9 +104,8 @@ public fun SubjectGapRow(
     val palette = LocalGapPalette.current
 
     val clickableModifier = if (onClick != null) {
-        Modifier.clickable(
+        Modifier.clickableRow(
             onClickLabel = "查看${item.subject.label}",
-            role = Role.Button,
             onClick = onClick,
         )
     } else {

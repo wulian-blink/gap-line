@@ -13,14 +13,15 @@
 依赖下载、kotlinc 调用、内容哈希缓存、NDJSON 输出，以及 entry/data 离线驱动源码（运行时写到
 $CACHE/gen/）。R.kt 是给 kotlinc 的资源 id 桩，必须留在仓库里。
 
-阶段（deps 完成后 core 接上，之后 app / entry / data 可并行；res 独立）：
+阶段（deps 完成后 core 接上，之后 app / entry / data 可并行；res / ui 独立）：
   deps   解析版本并确保编译器/依赖 jar 在缓存里
   res    资源 / AndroidManifest / R.kt 桩一致性自检（纯 Python）
+  ui     UI 源码规则自检（裸 clickable 必须按圆角裁剪或有豁免标记，纯 Python）
   core   编译并运行 :core 规则断言（VerifyMain）
   app    全量 app 类型检查（0 error / 0 warning 强制）
   entry  录入状态机 + DraftCoordinator 离线断言（含 EntryStateSpec / EntryStateTest 源码检查）
   data   数据层离线断言（迁移 / 校验 / zip 编解码 / ScoreService；含 DataSpec / DataSpecTest）
-依赖：core←deps；app/entry/data←deps+core；res 无依赖。
+依赖：core←deps；app/entry/data←deps+core；res/ui 无依赖。
 并行：--jobs N 控制同时运行的阶段数（默认自动：3，内存不足降到 1~2）；
       前置阶段失败则依赖它的阶段标 skipped，独立阶段继续跑完并汇总错误。
 
@@ -62,12 +63,13 @@ MAVEN_CENTRAL = ["https://repo1.maven.org/maven2", "https://maven.aliyun.com/rep
 STAGES = {
     "deps": {"label": "依赖与编译器准备", "prereq": []},
     "res": {"label": "资源/Manifest/R 桩自检", "prereq": []},
+    "ui": {"label": "UI 源码规则自检", "prereq": []},
     "core": {"label": "core 规则断言", "prereq": ["deps"]},
     "app": {"label": "app 类型检查（0 warning）", "prereq": ["deps", "core"]},
     "entry": {"label": "录入状态机断言", "prereq": ["deps", "core"]},
     "data": {"label": "数据层断言", "prereq": ["deps", "core"]},
 }
-ORDER = ["deps", "res", "core", "app", "entry", "data"]
+ORDER = ["deps", "res", "ui", "core", "app", "entry", "data"]
 
 FORCE = False
 # kotlinc 后端代码生成并行度（-Xbackend-threads）。实测 app 编译单跑 111.8s -> 97.7s；
@@ -688,6 +690,43 @@ def run_rescheck(roots):
     return ok, lines
 
 
+# ---------------------------------------------------------------- UI 源码规则自检
+
+# 裸 clickable / combinedClickable：涟漪与按压高亮只按节点矩形边界绘制。
+# 行在 Card 的 padding 内时 Card 的 clip(shape) 裁不到它，按下去就是直角灰块。
+# 规则：修饰符链里必须先 .clip(shape)，或改用 ui/components/Clickable.kt 的 clickableRow；
+# 确需方形高亮的（表格单元格）在链前写 `// clickable-rect: 原因` 显式豁免。
+CLICKABLE_RE = re.compile(r"\.(?:combined)?clickable\s*\(")
+CLICKABLE_EXEMPT = "clickable-rect:"
+CLICKABLE_WINDOW = 20
+
+
+def run_uicheck(repo_root):
+    """返回 [(rel, line, message)]：app UI 源码里未按圆角裁剪的裸 clickable。"""
+    problems = []
+    src_root = os.path.join(repo_root, "app", "src", "main", "kotlin")
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        dirnames.sort()
+        for filename in sorted(filenames):
+            if not filename.endswith(".kt"):
+                continue
+            path = os.path.join(dirpath, filename)
+            rel = os.path.relpath(path, repo_root)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+            for i, line in enumerate(lines):
+                if not CLICKABLE_RE.search(line):
+                    continue
+                window = "\n".join(lines[max(0, i - CLICKABLE_WINDOW):i + 1])
+                if ".clip(" in window or CLICKABLE_EXEMPT in window:
+                    continue
+                problems.append((
+                    rel, i + 1,
+                    "裸 clickable 未按圆角裁剪：改用 clickableRow/combinedClickableRow，或先 .clip(shape)",
+                ))
+    return problems
+
+
 ENTRY_DRIVER = '''package com.gaokao.score.app.ui.entry
 
 /** 由 tools/check.py 运行时写到 $CACHE/gen/，不要手工维护。 */
@@ -829,6 +868,24 @@ def stage_res():
             next_step="修复资源/清单/R 桩问题后重跑 tools/check.py --only res",
         )
     return {"detail": "资源与清单自检通过"}
+
+
+def stage_ui():
+    problems = run_uicheck(ROOT)
+    log = os.path.join(CACHE, "uicheck.log")
+    lines = ["%s:%d: %s" % p for p in problems]
+    with open(log, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    if problems:
+        raise CheckFailure(
+            "ui", "ui_clickable_shape",
+            "UI 源码规则失败：%d 处 clickable 未按圆角裁剪" % len(problems),
+            errors=[{"file": p[0], "line": p[1], "message": p[2]} for p in problems[:30]],
+            log=log,
+            next_step="用 ui/components/Clickable.kt 的 clickableRow/combinedClickableRow，"
+                      "或显式 .clip(shape)；表格单元格写 // clickable-rect: 原因",
+        )
+    return {"detail": "UI 源码规则通过"}
 
 
 def stage_core():
@@ -1023,7 +1080,7 @@ def stage_data():
 
 
 STAGE_FUNCS = {
-    "deps": stage_deps, "res": stage_res, "core": stage_core, "app": stage_app,
+    "deps": stage_deps, "res": stage_res, "ui": stage_ui, "core": stage_core, "app": stage_app,
     "entry": stage_entry, "data": stage_data,
 }
 

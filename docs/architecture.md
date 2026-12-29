@@ -84,7 +84,7 @@ tools/check.py           # 首次下载约 200MB 依赖到 ~/.cache/gaokao-typec
 
 ```bash
 tools/check.py --only entry,data   # 自动补齐 deps/core 等依赖阶段
-tools/check.py --list              # 阶段与依赖关系：deps,res,core,app,entry,data
+tools/check.py --list              # 阶段与依赖关系：deps,res,ui,core,app,entry,data
 tools/check.py --jobs 2            # 并行阶段数；默认自动（3，内存不足降到 1~2）
 ```
 
@@ -104,6 +104,10 @@ tools/check.py --jobs 2            # 并行阶段数；默认自动（3，内存
   复用 out-app，否则回退子集编译。
 - **离线驱动**：entry/data 的 `EntryCheck`/`DataCheck` 入口由 `check.py` 运行时写到 `$CACHE/gen/`，
   不再占仓库文件。
+- **UI 源码规则（`ui` 阶段，纯 Python）**：裸 `clickable` / `combinedClickable` 的修饰符链必须先
+  `.clip(shape)`（或改用 `ui/components/Clickable.kt` 的 `clickableRow` / `combinedClickableRow`），
+  否则涟漪/按压高亮会按节点矩形边界画成直角灰块；表格单元格等确需方形高亮的在链前写
+  `// clickable-rect: 原因` 显式豁免。见 ADR-19。
 
 当前结果：**core 断言全过，app 0 error / 0 warning**。
 
@@ -419,3 +423,27 @@ core-ktx 1.19.1 / lifecycle 2.11.1 / activity-compose 1.13.0 / datastore 1.3.0�
 - **底栏 5 项**：首页 / 趋势 / 记录 / 录入 / 设置。`AllRecordsScreen` 去掉关闭按钮和 Dialog 壳，直接作为 Records tab；趋势页删掉「全部记录」按钮、弹窗与空态入口（空态文案提示去底部「记录」页）。底栏项 `Tab.entries` 的顺序同时是 `tab` 下标和 NavigationBar 顺序。
 - **单科页接入同一套多选**：`TrendSubjectPage` 复用 `RecordSelectionState` + `RecordSelectionHost`，`selectableSheets` 按列表显示顺序（最新在前）组装；`SubjectRecordRow` 支持长按进入多选、多选态显示 Checkbox 并点击切换；`retain` 清空后自动退出选择态，不留下“已选 0 条”。
 - **按压区跟随圆角**：`RecordCard`、`PartialRecordCard`、`SubjectRecordRow` 的 `combinedClickable` 从 Card 外层移进 Card 内容（Surface 的 `clip(shape)` 之内），涟漪/按压高亮按 `shapes.medium` 圆角裁剪，不再出现直角灰块；同时补 `Role.Button` / `onClickLabel` / `onLongClickLabel` 语义。
+
+## ADR-19 · 2026-12-30：卡片内可点击行的圆角高亮 + UI 源码规则自检
+
+背景：v0.5.6 首页「分科差距」里点一行（如「语文」）时，整行出现一块**直角**灰色按压高亮，
+和卡片/行的圆角不一致。根因不是阴影也不是 Card 的 `shadowElevation`，而是
+`Modifier.clickable` 的涟漪/状态层只按节点矩形边界绘制：`SubjectGapRow` 位于 `HomeCard` 的
+16dp padding 之内，Card 的 `clip(shape)` 只能裁到卡片外缘，裁不到内缩的行。ADR-18 只修了
+「点击层铺满整张 Card」的记录卡片，行内点击（以及趋势页「目标差构成」「六科统计」的行）
+同样会露出直角灰块。
+
+决策：
+
+- **新增 `ui/components/Clickable.kt`**：`Modifier.clickableRow(...)` 与 `combinedClickableRow(...)`
+  先 `clip(shape)`（默认 `shapes.small`，整张卡片传 `shapes.medium`）再 `clickable/combinedClickable`，
+  统一带 `Role.Button` 与 `onClickLabel`。`SubjectGapRow`、`ContributionRow`、`SubjectStatsTable`
+  行和 `HistoryScreen` 的 4 处记录卡片/行改用这套修饰符；`AllRecordsScreen` 的表格单元格保留
+  方形高亮并显式写 `// clickable-rect: 表格单元格`。
+- **`tools/check.py` 新增 `ui` 阶段（纯 Python，无依赖）**：扫描 `app/src/main/kotlin`，
+  发现裸 `clickable` / `combinedClickable` 且修饰符链（前 20 行）既无 `.clip(` 又无
+  `clickable-rect:` 豁免标记就失败（退出码 3）。`--only ui` 可单独跑；不依赖编译，秒级完成。
+- **文档同步**：AGENTS.md 第 8 条与 ADR-7 写明「卡片 padding 内的行统一用 `clickableRow`」。
+
+避免再犯：形状相关的规则不再只靠 review——`clickableRow` 是默认正确写法，裸 clickable 被
+本地检查与 CI 的 `tools/check.py` 一起拦下；新增表格类方形高亮时必须写豁免原因。

@@ -3,8 +3,6 @@ package com.gaokao.score.app.ui.history
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,6 +56,7 @@ import com.gaokao.score.app.data.ScoreService
 import com.gaokao.score.app.ui.MotionTier
 import com.gaokao.score.app.ui.components.ScopeLabels
 import com.gaokao.score.app.ui.components.ScopePagerScaffold
+import com.gaokao.score.app.ui.components.combinedClickableRow
 import com.gaokao.score.app.ui.components.rememberTopBarCollapsed
 import com.gaokao.score.app.ui.components.rememberScopePager
 import com.gaokao.score.app.ui.components.formatDelta
@@ -443,7 +441,6 @@ private fun TrendSubjectPage(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SubjectRecordRow(
     point: Stats.SubjectPoint,
@@ -463,12 +460,12 @@ private fun SubjectRecordRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .combinedClickableRow(
                     onClickLabel = if (selectionMode) "选择这条记录" else "编辑这条记录",
-                    role = Role.Button,
                     onLongClickLabel = "多选",
                     onLongClick = onLongClick,
                     onClick = onClick,
+                    shape = MaterialTheme.shapes.medium,
                 )
                 .padding(horizontal = Spacing.CardInner, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -598,7 +595,6 @@ internal fun selectionCardColors(selected: Boolean): CardColors {
     return CardDefaults.cardColors(containerColor = animated)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RecordCard(
     sheet: ScoreSheet,
@@ -622,12 +618,12 @@ internal fun RecordCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .combinedClickableRow(
                     onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
-                    role = Role.Button,
                     onLongClickLabel = "多选",
                     onClick = onClick,
                     onLongClick = onLongClick,
+                    shape = MaterialTheme.shapes.medium,
                 )
                 .padding(Spacing.CardInner),
         ) {
@@ -666,7 +662,6 @@ internal fun RecordCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PartialRecordCard(
     sheet: ScoreSheet,
@@ -686,12 +681,12 @@ internal fun PartialRecordCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .combinedClickableRow(
                     onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
-                    role = Role.Button,
                     onLongClickLabel = "多选",
                     onClick = onClick,
                     onLongClick = onLongClick,
+                    shape = MaterialTheme.shapes.medium,
                 )
                 .padding(Spacing.CardInner),
         ) {
@@ -743,7 +738,6 @@ internal data class SubjectCardFocus(
  * 外框和六科卡片同高：日期行 + 8dp 间距 + 110dp 内容区 + 16dp 内边距。
  * 内容区左侧放大号单科分，右侧三行文字补「较上次 / 距最高 / 距目标」。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SubjectRecordCard(
     sheet: ScoreSheet,
@@ -789,12 +783,12 @@ internal fun SubjectRecordCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .combinedClickableRow(
                     onClickLabel = if (selectionMode) "选择或取消选择这条记录" else "编辑这条记录",
-                    role = Role.Button,
                     onLongClickLabel = "多选",
                     onClick = onClick,
                     onLongClick = onLongClick,
+                    shape = MaterialTheme.shapes.medium,
                 )
                 .padding(Spacing.CardInner),
         ) {

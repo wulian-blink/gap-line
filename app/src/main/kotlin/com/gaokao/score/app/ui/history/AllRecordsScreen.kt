@@ -486,6 +486,8 @@ private fun TableText(
     onLongClick: (() -> Unit)? = null,
     textColor: Color? = null,
 ) {
+    // 表格单元格整格点击：方形高亮是表格语义，不需要圆角裁剪（tools/check.py 的 UI 规则豁免）。
+    // clickable-rect: 表格单元格
     val modifier = Modifier
         .width(width)
         .height(rowHeight)

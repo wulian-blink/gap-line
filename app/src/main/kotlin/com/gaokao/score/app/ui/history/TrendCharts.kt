@@ -2,7 +2,6 @@ package com.gaokao.score.app.ui.history
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,7 +35,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
@@ -45,6 +43,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gaokao.score.app.ui.Motion
+import com.gaokao.score.app.ui.components.clickableRow
 import com.gaokao.score.app.ui.components.formatSigned
 import com.gaokao.score.app.ui.motionTween
 import com.gaokao.score.app.ui.theme.Spacing
@@ -543,7 +542,7 @@ private fun ContributionRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = "查看${item.subject.label}", role = Role.Button, onClick = onClick)
+            .clickableRow(onClickLabel = "查看${item.subject.label}", onClick = onClick)
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -631,9 +630,8 @@ public fun SubjectStatsTable(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(
+                        .clickableRow(
                             onClickLabel = "查看${subject.label}",
-                            role = Role.Button,
                             onClick = { onOpenSubject(subject) },
                         )
                         .padding(vertical = 8.dp),
