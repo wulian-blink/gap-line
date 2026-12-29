@@ -3,4 +3,8 @@
     <string name="app_name">高考记分</string>
     <string name="widget_label">高考目标进度</string>
     <string name="widget_description">显示最近模考趋势、还差多少分，以及下一个目标档位。</string>
+    <string name="widget_title_default">模考成绩</string>
+    <string name="widget_refresh">刷新</string>
+    <string name="widget_empty_record">还没有模考记录</string>
+    <string name="widget_countdown_placeholder">距高考 — 天</string>
 </resources>

@@ -26,7 +26,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="模考成绩"
+            android:text="@string/widget_title_default"
             android:textColor="#FF3F4945"
             android:textSize="12sp" />
 
@@ -42,9 +42,9 @@
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
             android:stateListAnimator="@null"
-            android:text="刷新"
+            android:text="@string/widget_refresh"
             android:textColor="#FF006B57"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <!-- 第二行：趋势折线图，Bitmap 由 WidgetChartRenderer 预渲染后 setImageViewBitmap 塞进来 -->
@@ -71,7 +71,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="还没有模考记录"
+            android:text="@string/widget_empty_record"
             android:textColor="#FF191C1B"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -82,8 +82,8 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:maxLines="1"
-            android:text="距高考 — 天"
+            android:text="@string/widget_countdown_placeholder"
             android:textColor="#FF3F4945"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

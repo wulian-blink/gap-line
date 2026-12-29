@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -97,7 +98,7 @@ internal fun ValueWheel(
     val programmatic = remember { mutableStateOf(false) }
     val userTouching = remember { mutableStateOf(false) }
     val ready = remember { mutableStateOf(false) }
-    var lastHapticAt by remember { mutableStateOf(0L) }
+    var lastHapticAt by remember { mutableLongStateOf(0L) }
 
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentSlots by rememberUpdatedState(slots)

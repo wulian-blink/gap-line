@@ -7,6 +7,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
+import androidx.core.graphics.createBitmap
 import com.gaokao.score.core.Stats
 import java.time.LocalDate
 import kotlin.math.max
@@ -63,7 +64,7 @@ public object WidgetChartRenderer {
     ): Bitmap {
         val width: Int = widthPx.coerceIn(1, MAX_WIDTH_PX)
         val height: Int = heightPx.coerceIn(1, MAX_HEIGHT_PX)
-        val bitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap: Bitmap = createBitmap(width, height)
         val canvas = Canvas(bitmap)
 
         // 只画最近 MAX_POINTS 个点

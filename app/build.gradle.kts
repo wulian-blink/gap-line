@@ -82,6 +82,13 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+
+    lint {
+        // 现有告警已清零；以后新增 warning 直接拦 CI（hint 不算）
+        warningsAsErrors = true
+        // targetSdk 固定在 36 是有意的（37 的系统行为还没在真机验证），不是漏升
+        disable += "OldTargetApi"
+    }
 }
 
 // Kotlin 2.2 起 `kotlinOptions` 已移除，改在 kotlin 扩展里配编译选项

@@ -85,8 +85,8 @@ public fun PageDots(
     labels: List<String>,
     current: Int,
     onJump: (Int) -> Unit,
-    onPreview: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
+    onPreview: (Int) -> Unit = {},
     filled: List<Boolean>? = null,
 ) {
     if (labels.isEmpty()) return

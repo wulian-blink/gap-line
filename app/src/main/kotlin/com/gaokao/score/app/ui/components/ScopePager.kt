@@ -87,8 +87,8 @@ internal fun ScopePagerScaffold(
     pagerState: PagerState,
     collapsed: Boolean,
     header: @Composable () -> Unit,
-    onScopeChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
+    onScopeChange: (Int) -> Unit = {},
     content: @Composable (index: Int, pagerState: PagerState) -> Unit,
 ) {
     val currentOnScopeChange = rememberUpdatedState(onScopeChange)
