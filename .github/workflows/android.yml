@@ -2,7 +2,8 @@ name: Android CI
 
 on:
   push:
-    branches: [ main, master ]
+    # 所有分支都跑：不给自己开 PR 时，短分支也能在合并前拿到 CI 结果
+    branches: [ '**' ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
@@ -25,11 +26,11 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
 
-      - name: 安装 JDK 21
+      - name: 安装 JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
 
       # GitHub 的 ubuntu runner 自带 Android SDK，但平台版本不一定齐；
       # 直接用 sdkmanager 装需要的组件（不要用 setup-android@v3，它内部会执行
