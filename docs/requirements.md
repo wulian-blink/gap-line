@@ -156,6 +156,15 @@
 - **表格同步收窄**：选中科目后表格只保留「日期 / 类型 / 该科 / 较上次」四列；筛选改为当前口径下该科有值
   （`hasValue`），避免翻出全显示「—」的卡片。
 
+## 决定 #14 · v0.5.6 发布：分支 CI 门禁与工具链（2026-12-30 确认）
+- **发布范围**：v0.5.6 / versionCode 16。包含决定 #13 的「记录页按科筛选单科卡片/单科表格」，以及本轮工程改动：
+  完整 Android Lint（0 error / 0 warning，`warningsAsErrors`）、CI 改用 JDK 25、Gradle 9.9.4、
+  core-ktx 1.20.0、activity-compose 1.13.1。
+- **分支门禁**：`main` 保留线性历史与 `enforce_admins`，新增 required status check「单元测试 + 打包 APK」；
+  不开 PR 的流程改为从 `main` 切短分支，等分支 CI 绿后 fast-forward 合入。任意分支 push 都会触发 CI。
+- **Lint 清理**：小组件文字抽取为字符串、正文最小字号 11sp、修复 Modifier 参数顺序、对 API 31 小组件属性
+  与系统备份规则做定向抑制、自适应图标补 monochrome 层并去掉多余的 `-v26` 限定。
+
 ## 待确认
 - ❓ 差距展示形式：总分差 / 单科差 / 到线进度条
 - ❓ 督促机制：历史记录 + 趋势曲线？打卡？

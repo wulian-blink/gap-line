@@ -45,6 +45,6 @@ warning / 断言失败）。编译产物按源文件内容哈希缓存，未改�
 本仓库在手机上编写，**构建请在电脑上进行**（Android Studio / Gradle），仓库同时提供 GitHub Actions 工作流产出 APK。
 
 ```bash
-# 本地构建（电脑端，需 JDK 21 + Android SDK Platform 37.1）
+# 本地构建（电脑端，需 JDK 25 + Android SDK Platform 37.1）
 ./gradlew :app:assembleDebug
 ```
