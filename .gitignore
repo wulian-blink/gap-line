@@ -12,6 +12,7 @@ local.properties
 *.apk
 *.aab
 *.keystore
+*.jks
 !debug.keystore
 *.hprof
 
@@ -31,9 +32,8 @@ __pycache__/
 # 构建产物
 dist/
 
-# 签名密钥：个人自用 App，故意进仓库（CI 和本地共用同一个签名，保证可覆盖安装）。
-# 上面的 *.keystore 只忽略 .keystore 后缀，keystore/ 与 keystore.properties 都要提交，
-# 这里显式反选一遍，避免以后有人把忽略规则写宽了连带把密钥挡在仓库外。
-!keystore/
-!keystore/**
-!keystore.properties
+# 签名密钥只存本地和 GitHub Actions secrets，绝不进仓库。
+# 本地路径：keystore/gaokao-release.jks 与 keystore.properties。
+# 如果将来确实要把签名密钥放进仓库，必须先在 README「签名密钥」一节写明原因和风险。
+keystore/
+keystore.properties

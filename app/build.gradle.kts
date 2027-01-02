@@ -10,10 +10,11 @@ plugins {
 }
 
 // ---- 稳定签名 ----
-// 仓库根的 keystore.properties 提供签名信息（个人自用 App，密码公开提交，见该文件注释）。
+// 仓库根的 keystore.properties 提供签名信息；它和 keystore/ 只存在本地与 CI secrets，
+// 不进仓库（见 README「签名密钥」）。本地构建前先放好这两个文件，CI 由 workflow 写入。
 // 这里不用 apply { load(...) } 的一行写法：一旦文件不存在，那种写法会在
 // 配置阶段直接抛 FileNotFoundException，本地类型检查和单测都会连带失败。
-// 显式判断 + 显式 use，缺少文件时只是「没有签名配置」，构建继续。
+// 显式判断 + 显式 use，缺少文件时只是「没有签名配置」，构建继续（CI 会提前失败）。
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.isFile) {

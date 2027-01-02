@@ -48,3 +48,11 @@ warning / 断言失败）。编译产物按源文件内容哈希缓存，未改�
 # 本地构建（电脑端，需 JDK 25 + Android SDK Platform 37.1）
 ./gradlew :app:assembleDebug
 ```
+
+## 签名密钥
+
+签名密钥**不进仓库**。本地的 `keystore/gaokao-release.jks` 和 `keystore.properties` 已在 `.gitignore` 中忽略；CI 通过 GitHub Actions secrets（`SIGN_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`）在构建时写入，secrets 缺失时直接失败，不会回退到 runner 现生成的 debug 签名。
+
+**强制说明**：如果将来有人要把签名密钥放进仓库，必须在本 README 这一节写明原因、风险（拿到仓库的人都能签出可覆盖安装的同名包）和适用前提，否则不要提交。
+
+2027-01-03 已轮换签名：旧版与新签名不兼容，装新版前先在 App 里「设置 → 数据备份 → 导出 zip」，卸载旧版后再装，装好后导入 zip 恢复。

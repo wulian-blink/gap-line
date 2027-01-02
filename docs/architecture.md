@@ -59,9 +59,12 @@
 
 - GitHub Actions：`./gradlew test` + `:app:assembleDebug` + `:app:assembleRelease`，两个 APK 都进 artifact。
 - 好处：电脑没配好环境也能先拿到能装的 APK；同时给本机"盲写"的代码提供第一道编译验证。
-- **签名固定**：`keystore/gaokao-release.jks` + `keystore.properties` 进仓库（个人自用、不上架，
-  密码公开是刻意取舍），debug 与 release 用同一签名。否则 CI runner 每次现生成的 debug keystore
-  签名都不同，新包覆盖安装必然 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装、丢数据。
+- **签名固定，但密钥不进仓库**：`keystore/gaokao-release.jks` + `keystore.properties` 只存本地
+  （已 gitignore）和 GitHub Actions secrets（`SIGN_KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` /
+  `KEY_ALIAS` / `KEY_PASSWORD`），CI 构建时写入，缺失直接失败。debug 与 release 用同一签名，
+  否则 CI runner 每次现生成的 debug keystore 签名都不同，新包覆盖安装必然
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装、丢数据。2027-01-03 轮换过一次签名，
+  旧版必须先卸载再装新版。如果将来要把密钥放进仓库，必须在 README「签名密钥」里强制说明原因和风险。
 - **可安装基线是 release 包**：`debuggable=false` 才会被 ART 按 profile 做 AOT，且依赖会解析到
   Compose 的 release 变体（去掉运行时断言）。debug 包只用来快速看日志，不该作为日常使用包。
 ## ADR-7 · 本机（手机）验证方案
